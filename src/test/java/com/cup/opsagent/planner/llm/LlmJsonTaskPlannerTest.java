@@ -2,6 +2,8 @@ package com.cup.opsagent.planner.llm;
 
 import com.cup.opsagent.agent.model.TaskPlan;
 import com.cup.opsagent.audit.AuditLogService;
+import com.cup.opsagent.audit.AuditTrace;
+import com.cup.opsagent.audit.InMemoryAuditTraceRepository;
 import com.cup.opsagent.rag.AuditedRagAugmentor;
 import com.cup.opsagent.rag.KnowledgeQuery;
 import com.cup.opsagent.rag.KnowledgeRetriever;
@@ -49,6 +51,21 @@ class LlmJsonTaskPlannerTest {
         assertThat(plan.steps()).hasSize(1);
         assertThat(plan.steps().getFirst().toolName()).isEqualTo(RestartServiceTool.NAME);
         assertThat(plan.steps().getFirst().arguments()).containsEntry("serviceName", "nginx");
+        assertThat(plan.goalComplete()).isTrue();
+    }
+
+    @Test
+    void shouldPreserveContinuationSignalFromLlmPlan() {
+        LlmJsonTaskPlanner planner = new LlmJsonTaskPlanner(
+                ignored -> "{\"intentType\":\"DIAGNOSTIC\",\"summary\":\"first round\",\"goalComplete\":false,\"steps\":[{\"stepId\":\"step-1\",\"toolName\":\"get_system_load\",\"arguments\":{},\"reason\":\"baseline\"}]}",
+                toolRegistry(),
+                new ObjectMapper()
+        );
+
+        TaskPlan plan = planner.plan("deep diagnosis");
+
+        assertThat(plan.goalComplete()).isFalse();
+        assertThat(plan.steps()).hasSize(1);
     }
 
     @Test
@@ -77,6 +94,24 @@ class LlmJsonTaskPlannerTest {
         assertThatThrownBy(() -> planner.plan("直接执行 shell"))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("invalid plan JSON");
+    }
+
+    @Test
+    void shouldAcceptSingleJsonCodeFenceButStillValidatePlanSchema() {
+        LlmJsonTaskPlanner planner = new LlmJsonTaskPlanner(
+                ignored -> """
+                        ```json
+                        {"intentType":"DIAGNOSTIC","summary":"portable response","steps":[]}
+                        ```
+                        """,
+                toolRegistry(),
+                new ObjectMapper()
+        );
+
+        TaskPlan plan = planner.plan("检查系统");
+
+        assertThat(plan.intentType()).isEqualTo("DIAGNOSTIC");
+        assertThat(plan.steps()).isEmpty();
     }
 
     @Test
@@ -231,8 +266,9 @@ class LlmJsonTaskPlannerTest {
                 Map.of()
         ));
         RagAugmentor ragAugmentor = new RagAugmentor(retriever, new RagContextFactory(), properties);
-        AuditLogService auditLogService = new AuditLogService();
-        auditLogService.startTrace("test");
+        InMemoryAuditTraceRepository repository = new InMemoryAuditTraceRepository();
+        repository.save(new AuditTrace("trace-1", "test"));
+        AuditLogService auditLogService = new AuditLogService(repository);
         return new AuditedRagAugmentor(ragAugmentor, auditLogService, properties);
     }
 
@@ -280,7 +316,7 @@ class LlmJsonTaskPlannerTest {
                 riskLevel,
                 readOnly,
                 requiresApproval,
-                PermissionRequirement.NONE,
+                readOnly ? PermissionRequirement.READ_ONLY_OS : PermissionRequirement.SERVICE_CONTROL,
                 1000,
                 1024,
                 true

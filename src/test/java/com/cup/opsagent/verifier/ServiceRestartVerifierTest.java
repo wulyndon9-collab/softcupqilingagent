@@ -268,7 +268,7 @@ class ServiceRestartVerifierTest {
         private Map<String, Object> lastArgs;
 
         private StubCommandRunner(ToolExecutionResult result) {
-            super(new CommandTemplateRegistry());
+            super(new CommandTemplateRegistry(false));
             this.result = result;
         }
 

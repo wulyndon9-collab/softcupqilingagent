@@ -1,0 +1,164 @@
+openapi: 3.1.0
+info:
+  title: QilingOS SafeOps Agent API
+  version: 0.1.0
+  description: >-
+    Security contract for the current API. Production uses OAuth2 Bearer JWT. Existing paths are
+    unversioned for compatibility; a future /api/v1 contract is required before breaking changes.
+servers:
+  - url: https://safeops.example.invalid
+security:
+  - bearerAuth: []
+paths:
+  /api/agent/chat:
+    post:
+      summary: Plan and evaluate an operations request
+      responses:
+        '200': { description: Request planned or completed }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/approvals:
+    get:
+      summary: List approvals visible in the installation security domain
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200': { description: Permission-guarded bounded approval page }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/approvals/approve:
+    post:
+      summary: Atomically approve a pending action
+      responses:
+        '200': { description: Approval and single execution lease }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /api/approvals/execute:
+    post:
+      summary: Create or return a globally idempotent execution
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: false
+          schema: { type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' }
+      responses:
+        '202': { description: Persisted PENDING execution or existing idempotent execution record }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /api/executions/{executionId}:
+    get:
+      summary: Read one permission-guarded execution record
+      parameters:
+        - $ref: '#/components/parameters/ExecutionId'
+      responses:
+        '200': { description: Execution state without canonical arguments }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/executions/{executionId}/cancel:
+    post:
+      summary: Cancel queued work or mark running work recovery-required
+      parameters:
+        - $ref: '#/components/parameters/ExecutionId'
+      responses:
+        '200': { description: CANCELLED, RECOVERY_REQUIRED, or existing terminal state }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /api/executions/{executionId}/recover:
+    post:
+      summary: Human administrator resolution of RECOVERY_REQUIRED state
+      parameters:
+        - $ref: '#/components/parameters/ExecutionId'
+      responses:
+        '200': { description: Manually reconciled terminal state; verified remains false }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /api/audit/traces:
+    get:
+      summary: List installation-wide audit traces
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200': { description: Bounded audit trace page }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/audit/traces/{traceId}/integrity:
+    get:
+      summary: Verify an HMAC audit chain
+      parameters:
+        - in: path
+          name: traceId
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Integrity result; requires VERIFY_AUDIT_INTEGRITY }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/rag/knowledge/search:
+    get:
+      summary: Search the installation-wide knowledge corpus
+      parameters:
+        - in: query
+          name: q
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 2000 }
+        - in: query
+          name: maxResults
+          schema: { type: integer, minimum: 1, maximum: 20, default: 5 }
+      responses:
+        '200': { description: Permission-guarded bounded search results }
+components:
+  parameters:
+    Page:
+      in: query
+      name: page
+      schema: { type: integer, minimum: 0, default: 0 }
+    Size:
+      in: query
+      name: size
+      schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+    ExecutionId:
+      in: path
+      name: executionId
+      required: true
+      schema: { type: string }
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    ApiError:
+      type: object
+      required: [code, message, status, path, requestId, timestamp, details]
+      properties:
+        code: { type: string }
+        message: { type: string }
+        status: { type: integer, minimum: 400, maximum: 599 }
+        path: { type: string }
+        requestId: { type: string }
+        timestamp: { type: string, format: date-time }
+        details: { type: object, additionalProperties: true }
+  responses:
+    Unauthorized:
+      description: Missing or invalid authentication
+      content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' } } }
+    Forbidden:
+      description: Authenticated actor lacks permission
+      content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' } } }
+    Conflict:
+      description: Atomic state transition or idempotency conflict
+      content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' } } }
+    NotFound:
+      description: Resource absent or unavailable to the authenticated actor
+      content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' } } }
+    RateLimited:
+      description: Actor/client endpoint limit exceeded; inspect Retry-After
+      headers:
+        Retry-After: { schema: { type: integer, minimum: 1 } }
+      content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' } } }

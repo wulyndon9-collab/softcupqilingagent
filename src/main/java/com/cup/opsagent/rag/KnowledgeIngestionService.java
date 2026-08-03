@@ -61,7 +61,7 @@ public class KnowledgeIngestionService {
         for (int index = 0; index < chunkTexts.size(); index++) {
             String chunkText = chunkTexts.get(index);
             chunks.add(new KnowledgeChunk(
-                    chunkId(document.knowledgeId(), index),
+                    chunkId(document, index),
                     document.knowledgeId(),
                     document.sourceType(),
                     document.title(),
@@ -128,7 +128,7 @@ public class KnowledgeIngestionService {
         return Map.copyOf(metadata);
     }
 
-    private String chunkId(String knowledgeId, int chunkIndex) {
-        return knowledgeId + "#chunk-" + chunkIndex;
+    private String chunkId(KnowledgeDocument document, int chunkIndex) {
+        return document.knowledgeId() + "#chunk-" + chunkIndex;
     }
 }

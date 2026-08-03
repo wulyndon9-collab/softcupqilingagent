@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -34,7 +35,7 @@ class ToolRegistryTest {
     }
 
     @Test
-    void shouldFailStartupWhenUnexpectedOpsToolExists() {
+    void shouldAllowAdditionalGovernedPluginWithoutMcpExposure() {
         List<OpsTool> tools = List.of(
                 tool(SystemLoadTool.NAME, RiskLevel.LOW, true, false),
                 tool(TopProcessesTool.NAME, RiskLevel.LOW, true, false),
@@ -42,29 +43,73 @@ class ToolRegistryTest {
                 tool(PortUsageTool.NAME, RiskLevel.LOW, true, false),
                 tool(ServiceStatusTool.NAME, RiskLevel.LOW, true, false),
                 tool(RestartServiceTool.NAME, RiskLevel.MEDIUM, false, true),
-                tool("shell_command", RiskLevel.CRITICAL, false, false)
+                tool("inspect_custom", RiskLevel.LOW, true, false)
         );
 
-        assertThatThrownBy(() -> new ToolRegistry(tools))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("unexpected OpsTool bean outside MVP allowlist")
-                .hasMessageContaining("shell_command");
+        ToolRegistry registry = new ToolRegistry(tools);
+
+        assertThat(registry.exists("inspect_custom")).isTrue();
+        assertThat(registry.findDefinition("inspect_custom").orElseThrow().mcpExposed()).isFalse();
     }
 
     @Test
-    void shouldRejectMisconfiguredRestartService() {
+    void shouldRejectStateChangingToolWithoutApproval() {
         List<OpsTool> tools = List.of(
                 tool(SystemLoadTool.NAME, RiskLevel.LOW, true, false),
                 tool(TopProcessesTool.NAME, RiskLevel.LOW, true, false),
                 tool(OpenPortsTool.NAME, RiskLevel.LOW, true, false),
                 tool(PortUsageTool.NAME, RiskLevel.LOW, true, false),
                 tool(ServiceStatusTool.NAME, RiskLevel.LOW, true, false),
-                tool(RestartServiceTool.NAME, RiskLevel.LOW, true, false)
+                tool("unsafe_change", RiskLevel.HIGH, false, false)
         );
 
         assertThatThrownBy(() -> new ToolRegistry(tools))
                 .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("restart_service must be MEDIUM");
+                .hasMessageContaining("destructive tool must require approval");
+    }
+
+    @Test
+    void shouldRejectDuplicateNamesMalformedSchemasAndMissingVerifier() {
+        OpsTool first = tool("inspect_custom", RiskLevel.LOW, true, false);
+        OpsTool duplicate = tool("inspect_custom", RiskLevel.LOW, true, false);
+        assertThatThrownBy(() -> new ToolRegistry(List.of(first, duplicate)))
+                .hasMessageContaining("duplicate tool name");
+
+        Map<String, Object> openSchema = Map.of(
+                "type", "object", "properties", Map.of(), "required", List.of(),
+                "additionalProperties", true);
+        ToolDefinition malformed = governedDefinition("inspect_malformed", openSchema,
+                "ReadOnlyToolVerifier", false);
+        assertThatThrownBy(() -> new ToolRegistry(List.of(new StubOpsTool(malformed))))
+                .hasMessageContaining("additionalProperties must be false");
+
+        ToolDefinition missingVerifier = governedDefinition("inspect_missing_verifier",
+                ToolSchemas.emptyObjectSchema(), "NoSuchVerifier", false);
+        assertThatThrownBy(() -> new ToolRegistry(List.of(new StubOpsTool(missingVerifier))))
+                .hasMessageContaining("missing verifier");
+    }
+
+    @Test
+    void shouldRejectMcpExposureOutsideServerAllowlist() {
+        ToolDefinition exposed = governedDefinition("inspect_custom", ToolSchemas.emptyObjectSchema(),
+                "ReadOnlyToolVerifier", true);
+
+        assertThatThrownBy(() -> new ToolRegistry(List.of(new StubOpsTool(exposed))))
+                .hasMessageContaining("explicit MCP exposure allowlist");
+    }
+
+    @Test
+    void shouldAllowNewGovernedInspectionFamiliesForMcpExposure() {
+        ToolRegistry registry = new ToolRegistry(List.of(
+                new StubOpsTool(governedDefinition("inspect_filesystem", ToolSchemas.emptyObjectSchema(),
+                        "ReadOnlyToolVerifier", true)),
+                new StubOpsTool(governedDefinition("inspect_containers", ToolSchemas.emptyObjectSchema(),
+                        "ReadOnlyToolVerifier", true)),
+                new StubOpsTool(governedDefinition("inspect_security", ToolSchemas.emptyObjectSchema(),
+                        "ReadOnlyToolVerifier", true))));
+
+        assertThat(registry.listMcpExposedDefinitions()).extracting(ToolDefinition::name)
+                .containsExactly("inspect_containers", "inspect_filesystem", "inspect_security");
     }
 
     private OpsTool tool(String name, RiskLevel riskLevel, boolean readOnly, boolean requiresApproval) {
@@ -81,6 +126,20 @@ class ToolRegistryTest {
                 true
         );
         return new StubOpsTool(definition);
+    }
+
+    private ToolDefinition governedDefinition(
+            String name,
+            Map<String, Object> inputSchema,
+            String verifier,
+            boolean mcpExposed
+    ) {
+        return new ToolDefinition(
+                name, "1.0.0", name, name + " governed tool", inputSchema,
+                ToolSchemas.evidenceOutputSchema(), RiskLevel.LOW,
+                Set.of(PermissionRequirement.READ_ONLY_OS), true, false, false,
+                ToolIdempotency.SAFE_RETRY, Set.of("linux"), 1_000, 1_024,
+                verifier, RollbackCapability.NONE, mcpExposed, true, OutputSensitivity.INTERNAL);
     }
 
     private record StubOpsTool(ToolDefinition definition) implements OpsTool {

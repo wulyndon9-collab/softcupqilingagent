@@ -7,6 +7,7 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -92,15 +93,40 @@ public class JdbcApprovalRepository implements ApprovalRepository {
     }
 
     @Override
-    public List<ApprovalRecord> listApprovals() {
+    public List<ApprovalRecord> listApprovals(int offset, int limit) {
         return jdbcTemplate.query("""
                         select approval_id, trace_id, step_id, requester_id, tool_name, canonical_arguments, risk_level, action_hash,
                                status, reason, created_at, expires_at, decided_at, decided_by
                         from approval_records
                         order by created_at desc, approval_id asc
+                        limit ? offset ?
                         """,
-                approvalRowMapper()
+                approvalRowMapper(), limit, offset
         );
+    }
+
+    @Override
+    public long countApprovals() {
+        Long count = jdbcTemplate.queryForObject(
+                "select count(*) from approval_records", Long.class);
+        return count == null ? 0 : count;
+    }
+
+    @Override
+    public long countApprovals(ApprovalStatus status) {
+        Long count = jdbcTemplate.queryForObject(
+                "select count(*) from approval_records where status = ?",
+                Long.class, status.name());
+        return count == null ? 0 : count;
+    }
+
+    @Override
+    public long countHighRiskPendingApprovals() {
+        Long count = jdbcTemplate.queryForObject("""
+                        select count(*) from approval_records
+                        where status = 'PENDING' and risk_level in ('HIGH', 'CRITICAL')
+                        """, Long.class);
+        return count == null ? 0 : count;
     }
 
     @Override
@@ -150,8 +176,106 @@ public class JdbcApprovalRepository implements ApprovalRepository {
         ).stream().findFirst();
     }
 
+    @Override
+    public Optional<ExecutionLease> findLeaseByApproval(String approvalId) {
+        return jdbcTemplate.query("""
+                        select lease_id, approval_id, action_hash, tool_name, canonical_arguments,
+                               issued_at, expires_at, consumed_at
+                        from execution_leases
+                        where approval_id = ?
+                        """,
+                leaseRowMapper(), approvalId).stream().findFirst();
+    }
+
+    @Override
+    @Transactional
+    public Optional<ExecutionLease> consumeLeaseAtomically(
+            String leaseId, String expectedActionHash, Instant consumedAt) {
+        int updated = jdbcTemplate.update("""
+                        update execution_leases
+                        set consumed_at = ?
+                        where lease_id = ?
+                          and action_hash = ?
+                          and consumed_at is null
+                          and expires_at > ?
+                          and exists (
+                              select 1 from approval_records approval
+                              where approval.approval_id = execution_leases.approval_id
+                                and approval.status = 'APPROVED'
+                          )
+                        """,
+                timestamp(consumedAt),
+                leaseId,
+                expectedActionHash,
+                timestamp(consumedAt)
+        );
+        if (updated != 1) {
+            return Optional.empty();
+        }
+        int approvalUpdated = jdbcTemplate.update("""
+                        update approval_records
+                        set status = 'CONSUMED', decided_at = ?, updated_at = ?, version = version + 1
+                        where approval_id = (select approval_id from execution_leases where lease_id = ?)
+                          and status = 'APPROVED'
+                        """,
+                timestamp(consumedAt), timestamp(consumedAt), leaseId);
+        if (approvalUpdated != 1) {
+            throw new IllegalStateException("approval state changed while consuming execution lease");
+        }
+        return findLease(leaseId);
+    }
+
+    @Override
+    @Transactional
+    public Optional<ExecutionLease> approveAtomically(
+            String approvalId,
+            String approver,
+            Instant decidedAt,
+            ExecutionLease executionLease
+    ) {
+        int updated = jdbcTemplate.update("""
+                        update approval_records
+                        set status = 'APPROVED', decided_at = ?, decided_by = ?, updated_at = ?, version = version + 1
+                        where approval_id = ? and status = 'PENDING' and expires_at > ?
+                        """,
+                timestamp(decidedAt), approver, timestamp(decidedAt), approvalId, timestamp(decidedAt));
+        if (updated != 1) {
+            markExpired(approvalId, approver, decidedAt);
+            return Optional.empty();
+        }
+        saveLease(executionLease);
+        return Optional.of(executionLease);
+    }
+
+    @Override
+    @Transactional
+    public Optional<ApprovalRecord> rejectAtomically(String approvalId, String approver, Instant decidedAt) {
+        int updated = jdbcTemplate.update("""
+                        update approval_records
+                        set status = 'REJECTED', decided_at = ?, decided_by = ?, updated_at = ?, version = version + 1
+                        where approval_id = ? and status = 'PENDING' and expires_at > ?
+                        """,
+                timestamp(decidedAt), approver, timestamp(decidedAt), approvalId, timestamp(decidedAt));
+        if (updated != 1) {
+            markExpired(approvalId, approver, decidedAt);
+            return Optional.empty();
+        }
+        return findApproval(approvalId);
+    }
+
+    private void markExpired(String approvalId, String actor, Instant decidedAt) {
+        jdbcTemplate.update("""
+                        update approval_records
+                        set status = 'EXPIRED', decided_at = ?, decided_by = ?, updated_at = ?, version = version + 1
+                        where approval_id = ? and status = 'PENDING' and expires_at <= ?
+                        """,
+                timestamp(decidedAt), actor, timestamp(decidedAt), approvalId, timestamp(decidedAt));
+    }
+
     private boolean exists(String tableName, String idColumn, String id) {
-        Integer count = jdbcTemplate.queryForObject("select count(*) from " + tableName + " where " + idColumn + " = ?", Integer.class, id);
+        Integer count = jdbcTemplate.queryForObject(
+                "select count(*) from " + tableName + " where " + idColumn + " = ?",
+                Integer.class, id);
         return count != null && count > 0;
     }
 

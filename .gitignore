@@ -2,6 +2,8 @@
 .env
 .env.local
 .env.*.local
+.env.single-host
+config/safeops-postgres.env
 
 # Maven and release build output
 target/

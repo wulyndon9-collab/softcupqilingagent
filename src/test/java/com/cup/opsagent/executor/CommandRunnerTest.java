@@ -16,7 +16,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class CommandRunnerTest {
 
-    private final CommandRunner commandRunner = new CommandRunner(new CommandTemplateRegistry());
+    private final CommandRunner commandRunner = new CommandRunner(new CommandTemplateRegistry(false));
 
     @Test
     void shouldDenyDirectShellWrapper() {
@@ -207,14 +207,14 @@ class CommandRunnerTest {
 
     @Test
     void shouldRejectNullProcessLauncherInTestConstructor() {
-        assertThatThrownBy(() -> new CommandRunner(new CommandTemplateRegistry(), null))
+        assertThatThrownBy(() -> new CommandRunner(new CommandTemplateRegistry(false), null))
                 .isInstanceOf(NullPointerException.class)
                 .hasMessageContaining("processLauncher");
     }
 
     @Test
     void shouldSetFailureCodeForProcessStartFailed() {
-        CommandRunner runner = new CommandRunner(new CommandTemplateRegistry(), command -> {
+        CommandRunner runner = new CommandRunner(new CommandTemplateRegistry(false), command -> {
             throw new IOException("boom");
         });
 
@@ -229,7 +229,7 @@ class CommandRunnerTest {
     @Test
     void shouldSetFailureCodeForCommandTimeout() {
         FakeProcess process = new FakeProcess(false, false, 0, "partial-output", "");
-        CommandRunner runner = new CommandRunner(new CommandTemplateRegistry(), command -> process);
+        CommandRunner runner = new CommandRunner(new CommandTemplateRegistry(false), command -> process);
 
         ToolExecutionResult result = runner.run("test_tool", canonicalSystemLoadSpec());
 
@@ -243,7 +243,7 @@ class CommandRunnerTest {
     @Test
     void shouldSetFailureCodeForCommandInterrupted() {
         FakeProcess process = new FakeProcess(true, true, 0, "", "");
-        CommandRunner runner = new CommandRunner(new CommandTemplateRegistry(), command -> process);
+        CommandRunner runner = new CommandRunner(new CommandTemplateRegistry(false), command -> process);
 
         ToolExecutionResult result = runner.run("test_tool", canonicalSystemLoadSpec());
 

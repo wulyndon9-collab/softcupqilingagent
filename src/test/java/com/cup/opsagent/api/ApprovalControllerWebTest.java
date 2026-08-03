@@ -12,6 +12,7 @@ import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMock
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.context.TestPropertySource;
 
 import java.util.Map;
 
@@ -24,6 +25,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @SpringBootTest
 @AutoConfigureMockMvc
+@TestPropertySource(properties = "ops-agent.execution.worker.enabled=false")
 class ApprovalControllerWebTest {
 
     @Autowired
@@ -121,19 +123,51 @@ class ApprovalControllerWebTest {
     }
 
     @Test
+    void shouldPersistAcceptedExecutionWithoutConsumingLeaseInApiThread() throws Exception {
+        ApprovalRecord approval = requestApproval("requester-async-execution");
+        ExecutionLease lease = approvalService.approve(approval.approvalId(), "approver-separate");
+
+        mockMvc.perform(post("/api/approvals/execute")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .header("Idempotency-Key", "async-web-key-1")
+                        .header(ActorResolver.ACTOR_ID_HEADER, "executor-separate")
+                        .header(ActorResolver.ACTOR_ROLES_HEADER, "EXECUTOR")
+                        .content(json(Map.of(
+                                "leaseId", lease.leaseId(),
+                                "toolName", "restart_service",
+                                "arguments", Map.of("serviceName", "nginx")
+                        ))))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.executionId").isNotEmpty())
+                .andExpect(jsonPath("$.status").value("PENDING"))
+                .andExpect(jsonPath("$.executionSuccess").doesNotExist())
+                .andExpect(jsonPath("$.duplicate").value(false));
+
+        org.assertj.core.api.Assertions.assertThat(approvalService.findLease(lease.leaseId()).orElseThrow().consumed())
+                .isFalse();
+    }
+
+    @Test
     void shouldListAndGetApprovalDetails() throws Exception {
         ApprovalRecord approval = requestApproval("requester-list");
 
-        mockMvc.perform(get("/api/approvals"))
+        mockMvc.perform(get("/api/approvals")
+                        .header(ActorResolver.ACTOR_ID_HEADER, "viewer-1")
+                        .header(ActorResolver.ACTOR_ROLES_HEADER, "OPERATOR"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$[0].approvalId").value(approval.approvalId()))
-                .andExpect(jsonPath("$[0].traceId").value(approval.traceId()))
-                .andExpect(jsonPath("$[0].toolName").value("restart_service"))
-                .andExpect(jsonPath("$[0].serviceName").value("nginx"))
-                .andExpect(jsonPath("$[0].riskLevel").value("MEDIUM"))
-                .andExpect(jsonPath("$[0].status").value("PENDING"));
+                .andExpect(jsonPath("$.page").value(0))
+                .andExpect(jsonPath("$.size").value(50))
+                .andExpect(jsonPath("$.totalItems").isNumber())
+                .andExpect(jsonPath("$.items[0].approvalId").value(approval.approvalId()))
+                .andExpect(jsonPath("$.items[0].traceId").value(approval.traceId()))
+                .andExpect(jsonPath("$.items[0].toolName").value("restart_service"))
+                .andExpect(jsonPath("$.items[0].serviceName").value("nginx"))
+                .andExpect(jsonPath("$.items[0].riskLevel").value("MEDIUM"))
+                .andExpect(jsonPath("$.items[0].status").value("PENDING"));
 
-        mockMvc.perform(get("/api/approvals/{approvalId}", approval.approvalId()))
+        mockMvc.perform(get("/api/approvals/{approvalId}", approval.approvalId())
+                        .header(ActorResolver.ACTOR_ID_HEADER, "viewer-1")
+                        .header(ActorResolver.ACTOR_ROLES_HEADER, "OPERATOR"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.approvalId").value(approval.approvalId()))
                 .andExpect(jsonPath("$.arguments.serviceName").value("nginx"))
@@ -142,8 +176,19 @@ class ApprovalControllerWebTest {
 
     @Test
     void shouldReturnNotFoundForMissingApprovalDetail() throws Exception {
-        mockMvc.perform(get("/api/approvals/{approvalId}", "missing-approval"))
+        mockMvc.perform(get("/api/approvals/{approvalId}", "missing-approval")
+                        .header(ActorResolver.ACTOR_ID_HEADER, "viewer-1")
+                        .header(ActorResolver.ACTOR_ROLES_HEADER, "OPERATOR"))
                 .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void shouldRejectUnboundedApprovalPageSize() throws Exception {
+        mockMvc.perform(get("/api/approvals")
+                        .queryParam("size", "10000")
+                        .header(ActorResolver.ACTOR_ID_HEADER, "operator-pagination"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("BAD_REQUEST"));
     }
 
     private ApprovalRecord requestApproval(String requesterId) {

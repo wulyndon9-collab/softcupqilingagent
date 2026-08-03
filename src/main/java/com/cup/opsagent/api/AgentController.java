@@ -3,6 +3,8 @@ package com.cup.opsagent.api;
 import com.cup.opsagent.agent.core.AgentOrchestrator;
 import com.cup.opsagent.agent.model.AgentRequest;
 import com.cup.opsagent.agent.model.AgentResponse;
+import com.cup.opsagent.auth.Actor;
+import com.cup.opsagent.auth.CurrentActor;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -20,7 +22,7 @@ public class AgentController {
     }
 
     @PostMapping("/chat")
-    public AgentResponse chat(@Valid @RequestBody AgentRequest request) {
-        return agentOrchestrator.handle(request);
+    public AgentResponse chat(@Valid @RequestBody AgentRequest request, @CurrentActor Actor actor) {
+        return agentOrchestrator.handle(request, actor);
     }
 }

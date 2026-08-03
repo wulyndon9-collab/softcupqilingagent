@@ -10,11 +10,15 @@ import com.cup.opsagent.rag.KnowledgeIngestionService;
 import com.cup.opsagent.rag.KnowledgeQuery;
 import com.cup.opsagent.rag.KnowledgeRetriever;
 import com.cup.opsagent.rag.RetrievedKnowledge;
+import com.cup.opsagent.auth.Actor;
+import com.cup.opsagent.auth.CurrentActor;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
+import jakarta.validation.constraints.Size;
+import jakarta.validation.constraints.Pattern;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -48,7 +52,7 @@ public class RagKnowledgeController {
     }
 
     @PostMapping("/ingest")
-    public KnowledgeIngestionResponse ingest(@Valid @RequestBody KnowledgeIngestionRequest request) {
+    public KnowledgeIngestionResponse ingest(@Valid @RequestBody KnowledgeIngestionRequest request, @CurrentActor Actor actor) {
         AuditTrace trace = auditLogService.startTrace("rag knowledge ingestion");
         String traceId = trace.getTraceId();
         auditLogService.append(traceId, AuditEvent.success(traceId, AuditEventType.RAG_KNOWLEDGE_INGESTION_STARTED, payload(
@@ -57,7 +61,7 @@ public class RagKnowledgeController {
         )));
         try {
             KnowledgeIngestionResult result = knowledgeIngestionService.ingest(request.documents().stream()
-                    .map(KnowledgeDocumentRequest::toDocument)
+                    .map(document -> document.toDocument(actor))
                     .toList());
             auditLogService.append(traceId, AuditEvent.success(traceId, AuditEventType.RAG_KNOWLEDGE_INGESTION_COMPLETED, payload(
                     "documentCount", result.documentCount(),
@@ -79,10 +83,12 @@ public class RagKnowledgeController {
 
     @GetMapping("/search")
     public KnowledgeSearchResponse search(
-            @NotBlank @RequestParam("q") String query,
-            @Min(1) @Max(20) @RequestParam(value = "maxResults", defaultValue = "5") int maxResults
+            @NotBlank @Size(max = 2000) @RequestParam("q") String query,
+            @Min(1) @Max(20) @RequestParam(value = "maxResults", defaultValue = "5") int maxResults,
+            @CurrentActor Actor actor
     ) {
-        List<RetrievedKnowledge> results = knowledgeRetriever.retrieve(new KnowledgeQuery(query, maxResults, Map.of()));
+        List<RetrievedKnowledge> results = knowledgeRetriever.retrieve(new KnowledgeQuery(
+                query, maxResults, Map.of()));
         return KnowledgeSearchResponse.from(query, maxResults, results);
     }
 
@@ -98,25 +104,28 @@ public class RagKnowledgeController {
     }
 
     public record KnowledgeIngestionRequest(
-            @NotEmpty List<@Valid KnowledgeDocumentRequest> documents
+            @NotEmpty @Size(max = 20) List<@Valid KnowledgeDocumentRequest> documents
     ) {
     }
 
     public record KnowledgeDocumentRequest(
-            @NotBlank String knowledgeId,
-            @NotBlank String sourceType,
-            @NotBlank String title,
-            @NotBlank String content,
-            Map<String, String> metadata
+            @NotBlank @Pattern(regexp = "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$") String knowledgeId,
+            @NotBlank @Size(max = 64) String sourceType,
+            @NotBlank @Size(max = 512) String title,
+            @NotBlank @Size(max = 100000) String content,
+            @Size(max = 32) Map<@NotBlank @Size(max = 128) String, @Size(max = 1024) String> metadata
     ) {
-        KnowledgeDocument toDocument() {
+        KnowledgeDocument toDocument(Actor actor) {
+            Map<String, String> trustedMetadata = new LinkedHashMap<>(metadata == null ? Map.of() : metadata);
+            trustedMetadata.put("createdBy", actor.actorId());
+            trustedMetadata.putIfAbsent("classification", "INTERNAL");
             return new KnowledgeDocument(
                     knowledgeId,
                     sourceType,
                     title,
                     content,
                     Instant.now(),
-                    metadata
+                    Map.copyOf(trustedMetadata)
             );
         }
     }

@@ -40,6 +40,18 @@ abstract class ApprovalRepositoryContractTest {
     }
 
     @Test
+    void shouldPageApprovalsGlobally() {
+        ApprovalRepository repository = repository();
+        repository.saveApproval(pendingApproval("approval-page-1", "one"));
+        repository.saveApproval(pendingApproval("approval-page-2", "two"));
+        repository.saveApproval(pendingApproval("approval-page-3", "three"));
+
+        assertThat(repository.countApprovals()).isEqualTo(3);
+        assertThat(repository.listApprovals(0, 2)).hasSize(2);
+        assertThat(repository.listApprovals(2, 2)).hasSize(1);
+    }
+
+    @Test
     void shouldSaveAndFindExecutionLease() {
         ApprovalRepository repository = repository();
         ApprovalRecord approval = pendingApproval("approval-1", "nginx");
@@ -68,6 +80,42 @@ abstract class ApprovalRepositoryContractTest {
         repository.saveLease(consumed);
 
         assertThat(repository.findLease("lease-1")).contains(consumed);
+    }
+
+    @Test
+    void shouldAtomicallyConsumeLeaseOnlyOnce() {
+        ApprovalRepository repository = repository();
+        ApprovalRecord approval = pendingApproval("approval-atomic", "nginx")
+                .withStatus(ApprovalStatus.APPROVED, "approver-1", Instant.parse("2026-06-29T10:01:00Z"));
+        ExecutionLease lease = lease("lease-atomic", approval);
+        Instant consumedAt = Instant.parse("2026-06-29T10:03:00Z");
+        repository.saveApproval(approval);
+        repository.saveLease(lease);
+
+        assertThat(repository.consumeLeaseAtomically(lease.leaseId(), lease.actionHash(), consumedAt))
+                .get()
+                .extracting(ExecutionLease::consumedAt)
+                .isEqualTo(consumedAt);
+        assertThat(repository.consumeLeaseAtomically(lease.leaseId(), lease.actionHash(), consumedAt.plusSeconds(1)))
+                .isEmpty();
+        assertThat(repository.findApproval(approval.approvalId()))
+                .get()
+                .extracting(ApprovalRecord::status)
+                .isEqualTo(ApprovalStatus.CONSUMED);
+    }
+
+    @Test
+    void shouldNotConsumeLeaseWhenHashDoesNotMatch() {
+        ApprovalRepository repository = repository();
+        ApprovalRecord approval = pendingApproval("approval-hash", "nginx")
+                .withStatus(ApprovalStatus.APPROVED, "approver-1", Instant.parse("2026-06-29T10:01:00Z"));
+        ExecutionLease lease = lease("lease-hash", approval);
+        repository.saveApproval(approval);
+        repository.saveLease(lease);
+
+        assertThat(repository.consumeLeaseAtomically(lease.leaseId(), "tampered", Instant.parse("2026-06-29T10:03:00Z")))
+                .isEmpty();
+        assertThat(repository.findLease(lease.leaseId())).get().extracting(ExecutionLease::consumed).isEqualTo(false);
     }
 
     protected ApprovalRecord pendingApproval(String approvalId, String serviceName) {

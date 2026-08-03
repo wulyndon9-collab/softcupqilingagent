@@ -1,3 +1,5 @@
 import { RouterProvider } from 'react-router-dom'
 import { router } from './router'
-export function App() { return <RouterProvider router={router}/> }
+import { ConsoleLocaleProvider } from '../i18n/ConsoleLocaleProvider'
+import { RuntimeModeProvider } from '../runtime/RuntimeModeProvider'
+export function App() { return <ConsoleLocaleProvider><RuntimeModeProvider><RouterProvider router={router}/></RuntimeModeProvider></ConsoleLocaleProvider> }

@@ -71,6 +71,29 @@ class PlannerConfigurationTest {
     }
 
     @Test
+    void shouldPlanTheUnprivilegedJudgeRestartTargetInRuleAndFakeModes() {
+        TaskPlan rulePlan = new RuleBasedTaskPlanner().plan("restart safeops-judge-demo");
+        assertThat(rulePlan.intentType()).isEqualTo("SERVICE_RESTART");
+        assertThat(rulePlan.steps().getFirst().arguments())
+                .containsEntry("serviceName", "safeops-judge-demo");
+
+        TaskPlanner fakePlanner = configuration().taskPlanner(
+                new RuleBasedTaskPlanner(),
+                fakeLlmPlannerClient(),
+                realLlmPlannerClient(),
+                toolRegistry(),
+                new ObjectMapper(),
+                new RagProperties(),
+                mock(AuditedRagAugmentor.class),
+                "fake-llm"
+        );
+        TaskPlan fakePlan = fakePlanner.plan("restart safeops-judge-demo");
+        assertThat(fakePlan.intentType()).isEqualTo("SERVICE_RESTART");
+        assertThat(fakePlan.steps().getFirst().arguments())
+                .containsEntry("serviceName", "safeops-judge-demo");
+    }
+
+    @Test
     void shouldUseRealLlmClientForLlmMode() {
         OpenAiCompatibleLlmPlannerClient realLlmPlannerClient = realLlmPlannerClient();
         when(realLlmPlannerClient.createPlanJson("检查系统负载")).thenReturn("""
@@ -145,7 +168,7 @@ class PlannerConfigurationTest {
                 riskLevel,
                 readOnly,
                 requiresApproval,
-                PermissionRequirement.NONE,
+                readOnly ? PermissionRequirement.READ_ONLY_OS : PermissionRequirement.SERVICE_CONTROL,
                 1000,
                 1024,
                 true

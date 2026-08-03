@@ -7,6 +7,7 @@ import com.cup.opsagent.tool.core.OpsTool;
 import com.cup.opsagent.tool.core.ToolCall;
 import com.cup.opsagent.tool.core.ToolDefinition;
 import com.cup.opsagent.tool.core.ToolExecutionResult;
+import com.cup.opsagent.tool.core.ToolExecutionFailureCode;
 import org.springframework.stereotype.Component;
 
 import java.util.Map;
@@ -32,7 +33,8 @@ public class PortUsageTool extends AbstractBuiltinTool implements OpsTool {
             return ToolExecutionResult.skipped(NAME, "port argument is required and must be an integer");
         }
         if (isWindows()) {
-            return ToolExecutionResult.skipped(NAME, "check_port_usage requires a Linux/Kylin runtime in Phase 1");
+            return ToolExecutionResult.skipped(NAME, "check_port_usage requires a Linux/Kylin runtime in Phase 1",
+                    ToolExecutionFailureCode.CAPABILITY_UNAVAILABLE);
         }
         ToolDefinition definition = definition();
         return commandRunner.run(NAME, CommandTemplateId.CHECK_PORT_USAGE, Map.of("port", port), options(definition));

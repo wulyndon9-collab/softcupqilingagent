@@ -49,6 +49,14 @@ jobs:
         working-directory: web
         run: npm run lint
 
+      - name: Unit tests
+        working-directory: web
+        run: npm test
+
+      - name: Dependency vulnerability audit
+        working-directory: web
+        run: npm audit --audit-level=high
+
       - name: Build
         working-directory: web
         run: npm run build

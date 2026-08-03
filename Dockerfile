@@ -12,7 +12,9 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && addgroup --system safeops \
     && adduser --system --ingroup safeops safeops
-COPY --from=build /workspace/target/qilingos-safeops-agent-*.jar app.jar
+COPY --from=build --chown=safeops:safeops /workspace/target/qilingos-safeops-agent-*.jar app.jar
 USER safeops
 EXPOSE 8088
-ENTRYPOINT ["java", "-jar", "/app/app.jar"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+    CMD curl --fail --silent http://localhost:8088/actuator/health/liveness || exit 1
+ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75", "-XX:+ExitOnOutOfMemoryError", "-Djava.io.tmpdir=/tmp", "-jar", "/app/app.jar"]

@@ -2,6 +2,7 @@ package com.cup.opsagent.executor;
 
 import com.cup.opsagent.safety.validation.ServiceNameValidator;
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 
 import java.io.IOException;
 import java.lang.reflect.Modifier;
@@ -15,7 +16,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class CommandTemplateRegistryTest {
 
-    private final CommandTemplateRegistry registry = new CommandTemplateRegistry();
+    private final CommandTemplateRegistry registry = new CommandTemplateRegistry(false);
 
     @Test
     void shouldBuildAllCanonicalTemplateCommands() {
@@ -166,6 +167,52 @@ class CommandTemplateRegistryTest {
     }
 
     @Test
+    void shouldUseSystemdUserScopeOnlyWhenExplicitlyConfiguredForDemoRestart() {
+        CommandTemplateRegistry userRegistry = new CommandTemplateRegistry(true);
+
+        assertBuilt(userRegistry.restartService("safeops-judge-demo", 1000, 1024),
+                CommandTemplateId.RESTART_SERVICE,
+                List.of("systemctl", "--user", "restart", "--", "safeops-judge-demo"), userRegistry);
+        assertBuilt(userRegistry.verifyServiceActive("safeops-judge-demo", 1000, 1024),
+                CommandTemplateId.VERIFY_SERVICE_ACTIVE,
+                List.of("systemctl", "--user", "is-active", "--", "safeops-judge-demo"), userRegistry);
+        assertBuilt(userRegistry.getServiceStatus("nginx", 1000, 1024),
+                CommandTemplateId.GET_SERVICE_STATUS,
+                List.of("systemctl", "--no-pager", "status", "--", "nginx"), userRegistry);
+
+        assertThat(userRegistry.matches(new CommandSpec(CommandTemplateId.RESTART_SERVICE,
+                List.of("systemctl", "restart", "--", "safeops-judge-demo"), 1000, 1024))).isFalse();
+    }
+
+    @Test
+    void shouldBindDemoSystemdUserScopeThroughTheSpringContainer() {
+        new ApplicationContextRunner()
+                .withBean(CommandTemplateRegistry.class)
+                .withPropertyValues("ops-agent.execution.restart-systemd-user-mode=true")
+                .run(context -> {
+                    CommandTemplateRegistry configured = context.getBean(CommandTemplateRegistry.class);
+                    assertBuilt(configured.restartService("safeops-judge-demo", 1000, 1024),
+                            CommandTemplateId.RESTART_SERVICE,
+                            List.of("systemctl", "--user", "restart", "--", "safeops-judge-demo"), configured);
+                });
+    }
+
+    @Test
+    void shouldRejectMaliciousAndResourceExhaustionServiceNames() {
+        List<String> malicious = List.of(
+                "; rm -rf", "nginx && whoami", "$(whoami)", "`whoami`", "../nginx",
+                "nginx\nwhoami", "nginx\u0000service", "nginx\u202Eservice", "powershell.exe",
+                "a".repeat(81), "C:\\Windows\\System32\\cmd.exe"
+        );
+
+        for (String value : malicious) {
+            assertThat(ServiceNameValidator.validate(value))
+                    .as("must reject %s", value.replace("\n", "\\n"))
+                    .isPresent();
+        }
+    }
+
+    @Test
     void shouldKeepCommandSpecAndRegistryFactoryMethodsPackagePrivate() throws NoSuchMethodException {
         assertThat(Modifier.isPublic(CommandSpec.class.getModifiers())).isFalse();
         assertThat(Modifier.isPublic(CommandTemplateRegistry.class.getDeclaredMethod("build", CommandTemplateId.class, Map.class, long.class, int.class).getModifiers())).isFalse();
@@ -232,11 +279,20 @@ class CommandTemplateRegistryTest {
     }
 
     private void assertBuilt(CommandSpec spec, CommandTemplateId templateId, List<String> command) {
+        assertBuilt(spec, templateId, command, registry);
+    }
+
+    private void assertBuilt(
+            CommandSpec spec,
+            CommandTemplateId templateId,
+            List<String> command,
+            CommandTemplateRegistry expectedRegistry
+    ) {
         assertThat(spec.templateId()).isEqualTo(templateId);
         assertThat(spec.command()).containsExactlyElementsOf(command);
         assertThat(spec.timeoutMs()).isEqualTo(1000);
         assertThat(spec.outputLimitBytes()).isEqualTo(1024);
-        assertThat(registry.matches(spec)).isTrue();
+        assertThat(expectedRegistry.matches(spec)).isTrue();
     }
 
     private boolean matches(CommandTemplateId templateId, List<String> command) {

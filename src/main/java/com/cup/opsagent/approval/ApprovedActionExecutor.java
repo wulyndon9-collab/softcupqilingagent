@@ -17,6 +17,10 @@ import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import com.cup.opsagent.planner.llm.provider.LlmSafeLogSanitizer;
+import com.cup.opsagent.execution.ExecutionBackend;
+import com.cup.opsagent.execution.LocalExecutionBackend;
+import org.springframework.beans.factory.annotation.Autowired;
 
 @Service
 public class ApprovedActionExecutor {
@@ -25,6 +29,22 @@ public class ApprovedActionExecutor {
     private final ToolRegistry toolRegistry;
     private final VerificationOrchestrator verificationOrchestrator;
     private final AuditLogService auditLogService;
+    private final ExecutionBackend executionBackend;
+
+    @Autowired
+    public ApprovedActionExecutor(
+            ApprovalService approvalService,
+            ToolRegistry toolRegistry,
+            VerificationOrchestrator verificationOrchestrator,
+            AuditLogService auditLogService,
+            ExecutionBackend executionBackend
+    ) {
+        this.approvalService = approvalService;
+        this.toolRegistry = toolRegistry;
+        this.verificationOrchestrator = verificationOrchestrator;
+        this.auditLogService = auditLogService;
+        this.executionBackend = executionBackend;
+    }
 
     public ApprovedActionExecutor(
             ApprovalService approvalService,
@@ -32,17 +52,18 @@ public class ApprovedActionExecutor {
             VerificationOrchestrator verificationOrchestrator,
             AuditLogService auditLogService
     ) {
-        this.approvalService = approvalService;
-        this.toolRegistry = toolRegistry;
-        this.verificationOrchestrator = verificationOrchestrator;
-        this.auditLogService = auditLogService;
+        this(approvalService, toolRegistry, verificationOrchestrator, auditLogService,
+                new LocalExecutionBackend(toolRegistry));
     }
 
     public ApprovedActionResult execute(String leaseId, String toolName, Map<String, Object> arguments) {
         OpsTool tool = toolRegistry.findTool(toolName)
                 .orElseThrow(() -> new IllegalArgumentException("tool not found: " + toolName));
         ToolDefinition definition = tool.definition();
-        ExecutionLease consumedLease = approvalService.consumeLease(leaseId, toolName, arguments, definition.riskLevel());
+        ExecutionLease requestedLease = approvalService.findLease(leaseId)
+                .orElseThrow(() -> new java.util.NoSuchElementException("execution lease not found: " + leaseId));
+        ExecutionLease consumedLease = approvalService.consumeLease(
+                leaseId, toolName, arguments, definition.riskLevel());
         ApprovalRecord approval = approvalService.findApproval(consumedLease.approvalId())
                 .orElseThrow(() -> new IllegalStateException("approval not found after lease consumption"));
         String traceId = approval.traceId();
@@ -65,19 +86,19 @@ public class ApprovedActionExecutor {
 
         ToolExecutionResult executionResult;
         try {
-            executionResult = tool.execute(toolCall);
+            executionResult = executionBackend.execute(toolCall);
         } catch (RuntimeException exception) {
             executionResult = new ToolExecutionResult(
                     toolName,
                     false,
                     "",
-                    "tool execution failed: " + exception.getMessage(),
+                    "tool execution failed: " + LlmSafeLogSanitizer.sanitizeForException(exception.getMessage()),
                     null,
                     0,
                     Instant.now()
             );
         }
-        auditLogService.append(traceId, AuditEvent.success(traceId, AuditEventType.TOOL_EXECUTED, payload(
+        Map<String, Object> executionPayload = payload(
                 "approvalId", approval.approvalId(),
                 "leaseId", consumedLease.leaseId(),
                 "stepId", approval.stepId(),
@@ -86,13 +107,15 @@ public class ApprovedActionExecutor {
                 "exitCode", executionResult.exitCode() == null ? "none" : executionResult.exitCode(),
                 "failureCode", executionResult.failureCode() == null ? "none" : executionResult.failureCode().name(),
                 "durationMs", executionResult.durationMs()
-        )));
+        );
+        AuditEvent executionAuditEvent = executionResult.success()
+                ? AuditEvent.success(traceId, AuditEventType.TOOL_EXECUTED, executionPayload)
+                : AuditEvent.failure(traceId, AuditEventType.TOOL_EXECUTED, executionPayload,
+                        executionFailureReason(executionResult));
+        auditLogService.append(traceId, executionAuditEvent);
 
         VerificationResult verificationResult = verify(approval, toolCall, definition, executionResult);
-        auditLogService.append(traceId, AuditEvent.success(
-                traceId,
-                verificationResult.verified() ? AuditEventType.VERIFICATION_PASSED : AuditEventType.VERIFICATION_FAILED,
-                payload(
+        Map<String, Object> verificationPayload = payload(
                         "approvalId", approval.approvalId(),
                         "leaseId", consumedLease.leaseId(),
                         "stepId", approval.stepId(),
@@ -102,8 +125,12 @@ public class ApprovedActionExecutor {
                         "reason", verificationResult.reason(),
                         "evidence", verificationResult.evidence(),
                         "suggestedRecovery", verificationResult.suggestedRecovery()
-                )
-        ));
+                );
+        AuditEvent verificationAuditEvent = verificationResult.verified()
+                ? AuditEvent.success(traceId, AuditEventType.VERIFICATION_PASSED, verificationPayload)
+                : AuditEvent.failure(traceId, AuditEventType.VERIFICATION_FAILED, verificationPayload,
+                        LlmSafeLogSanitizer.sanitizeForException(verificationResult.reason()));
+        auditLogService.append(traceId, verificationAuditEvent);
         auditLogService.append(traceId, AuditEvent.success(traceId, AuditEventType.APPROVED_ACTION_EXECUTED, payload(
                 "approvalId", approval.approvalId(),
                 "leaseId", consumedLease.leaseId(),
@@ -111,10 +138,14 @@ public class ApprovedActionExecutor {
                 "executionSuccess", executionResult.success(),
                 "verified", verificationResult.verified()
         )));
-        String finalStatus = verificationResult.verified() ? "SUCCESS" : "VERIFICATION_FAILED";
-        String finalAnswer = verificationResult.verified()
-                ? "approved action executed and verified"
-                : "approved action execution did not pass verification";
+        String finalStatus = !executionResult.success()
+                ? "EXECUTION_FAILED"
+                : (verificationResult.verified() ? "SUCCESS" : "VERIFICATION_FAILED");
+        String finalAnswer = !executionResult.success()
+                ? "approved action execution failed before verification could pass"
+                : (verificationResult.verified()
+                        ? "approved action executed and verified"
+                        : "approved action execution did not pass verification");
         auditLogService.conclude(traceId, finalStatus, finalAnswer);
         return new ApprovedActionResult(consumedLease, executionResult, verificationResult);
     }
@@ -136,11 +167,21 @@ public class ApprovedActionExecutor {
         } catch (RuntimeException exception) {
             return VerificationResult.failed(
                     "VerificationException",
-                    "verification failed with exception: " + exception.getMessage(),
+                    "verification failed with exception: " + LlmSafeLogSanitizer.sanitizeForException(exception.getMessage()),
                     payload("toolName", toolCall.toolName()),
                     List.of("检查 verifier 实现是否处理了该工具的执行结果")
             );
         }
+    }
+
+    private String executionFailureReason(ToolExecutionResult result) {
+        if (result.stderr() != null && !result.stderr().isBlank()) {
+            return LlmSafeLogSanitizer.sanitizeForException(result.stderr());
+        }
+        if (result.failureCode() != null) {
+            return result.failureCode().name();
+        }
+        return "tool execution returned success=false without a failure code";
     }
 
     private Map<String, Object> payload(Object... entries) {

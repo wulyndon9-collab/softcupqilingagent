@@ -113,6 +113,20 @@ Tasks:
 - Observability guide.
 - Backup and restore guide.
 
+## v0.7 - MCP operations plugin security
+
+Status: completed in source; external production adapters remain deployment prerequisites.
+
+- Governed and versioned Tool definitions with deny-by-default MCP exposure.
+- Five bounded OS inspection plugin categories and deterministic capability detection.
+- Versioned `IntentSafetyValidator` and independent conditional argument validation.
+- MCP Java SDK 2.0.0 server with Streamable HTTP and local stdio profiles.
+- JWT audience/scope/business-permission enforcement and actor-bound sessions/resources.
+- Approval-gated persistent execution, durable MCP invocation idempotency, cancellation, and recovery states.
+- Restricted executor fixed-operation catalog and remote executor SPI.
+- Inspector, stdio subprocess, Streamable HTTP A/B/C, schema snapshot, architecture, and concurrency tests.
+- MCP security/operations runbook and Codex/generic Host configuration examples.
+
 ## v1.0 - Portfolio-ready release
 
 Status: planned.

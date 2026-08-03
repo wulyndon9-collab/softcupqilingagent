@@ -51,12 +51,105 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 class AgentOrchestratorTest {
+
+    @Test
+    void shouldExecuteEvidenceDrivenPlanAcrossMultipleRounds() {
+        AuditLogService auditLogService = new AuditLogService();
+        AtomicInteger calls = new AtomicInteger();
+        List<String> planningInputs = new ArrayList<>();
+        TaskPlanner iterativePlanner = input -> {
+            planningInputs.add(input);
+            if (calls.getAndIncrement() == 0) {
+                return new TaskPlan(
+                        "DEEP_DIAGNOSIS", "collect baseline", RiskLevel.LOW,
+                        List.of(new PlanStep("step-1", "load", SystemLoadTool.NAME, Map.of(), "baseline load")),
+                        false
+                );
+            }
+            return new TaskPlan(
+                    "DEEP_DIAGNOSIS", "correlate processes", RiskLevel.LOW,
+                    List.of(new PlanStep("step-1", "processes", TopProcessesTool.NAME, Map.of("limit", 10), "correlate load")),
+                    true
+            );
+        };
+        AgentOrchestrator orchestrator = orchestrator(
+                auditLogService, "load average: 0.10", iterativePlanner, readOnlyVerificationOrchestrator());
+
+        AgentResponse response = orchestrator.handle(new AgentRequest("deep diagnosis", "session-multi", "operator-multi"));
+
+        assertThat(response.status()).isEqualTo("SUCCESS");
+        assertThat(response.steps()).hasSize(2);
+        assertThat(response.steps()).extracting(step -> step.toolName())
+                .containsExactly(SystemLoadTool.NAME, TopProcessesTool.NAME);
+        assertThat(response.orchestration().roundsCompleted()).isEqualTo(2);
+        assertThat(response.orchestration().totalSteps()).isEqualTo(2);
+        assertThat(response.orchestration().terminationReason()).isEqualTo("GOAL_COMPLETE");
+        assertThat(planningInputs).hasSize(2);
+        assertThat(planningInputs.get(1)).contains("completed-calls context", SystemLoadTool.NAME, "verified=true");
+        AuditTrace trace = auditLogService.findTrace(response.traceId()).orElseThrow();
+        assertThat(trace.getEvents().stream().filter(event -> event.eventType() == AuditEventType.PLANNING_ROUND_COMPLETED))
+                .hasSize(2);
+    }
+
+    @Test
+    void shouldStopWhenPlannerRepeatsAnIdenticalToolCall() {
+        AuditLogService auditLogService = new AuditLogService();
+        TaskPlanner loopingPlanner = input -> new TaskPlan(
+                "DIAGNOSIS", "repeat load", RiskLevel.LOW,
+                List.of(new PlanStep("step-1", "load", SystemLoadTool.NAME, Map.of(), "load")),
+                false
+        );
+        AgentOrchestrator orchestrator = orchestrator(
+                auditLogService, "load average: 0.10", loopingPlanner, readOnlyVerificationOrchestrator());
+
+        AgentResponse response = orchestrator.handle(new AgentRequest("diagnose until done", "session-loop", "operator-loop"));
+
+        assertThat(response.status()).isEqualTo("LOOP_DETECTED");
+        assertThat(response.steps()).hasSize(1);
+        assertThat(response.answer()).contains("重复工具调用").contains(SystemLoadTool.NAME);
+        assertThat(response.orchestration().terminationReason()).isEqualTo("LOOP_DETECTED");
+        AuditTrace trace = auditLogService.findTrace(response.traceId()).orElseThrow();
+        assertThat(trace.getEvents()).extracting(event -> event.eventType())
+                .contains(AuditEventType.PLANNING_LOOP_DETECTED);
+    }
+
+    @Test
+    void shouldStopAtConfiguredRoundBudgetWithoutClaimingSuccess() {
+        AuditLogService auditLogService = new AuditLogService();
+        AtomicInteger calls = new AtomicInteger();
+        TaskPlanner neverCompletePlanner = input -> calls.getAndIncrement() == 0
+                ? new TaskPlan("DIAGNOSIS", "round one", RiskLevel.LOW,
+                        List.of(new PlanStep("step-1", "load", SystemLoadTool.NAME, Map.of(), "load")), false)
+                : new TaskPlan("DIAGNOSIS", "round two", RiskLevel.LOW,
+                        List.of(new PlanStep("step-1", "ports", OpenPortsTool.NAME, Map.of(), "ports")), false);
+        AgentOrchestrationProperties properties = new AgentOrchestrationProperties();
+        properties.setMaxRounds(2);
+        properties.setMaxTotalSteps(10);
+        AgentOrchestrator orchestrator = orchestrator(
+                auditLogService,
+                new ToolExecutionResult(SystemLoadTool.NAME, true, "load average: 0.10", "", 0, 5, Instant.now()),
+                neverCompletePlanner,
+                readOnlyVerificationOrchestrator(),
+                properties
+        );
+
+        AgentResponse response = orchestrator.handle(new AgentRequest("open ended diagnosis", "session-budget", "operator-budget"));
+
+        assertThat(response.status()).isEqualTo("BUDGET_EXHAUSTED");
+        assertThat(response.steps()).hasSize(2);
+        assertThat(response.answer()).contains("安全预算").contains("部分诊断证据");
+        assertThat(response.orchestration().roundsCompleted()).isEqualTo(2);
+        assertThat(response.orchestration().maxRounds()).isEqualTo(2);
+        assertThat(response.orchestration().terminationReason()).isEqualTo("BUDGET_EXHAUSTED");
+    }
 
     @Test
     void shouldExecuteAllowedToolAndAttachVerificationResult() {
@@ -70,6 +163,8 @@ class AgentOrchestratorTest {
         assertThat(response.steps().getFirst().executionResult().success()).isTrue();
         assertThat(response.steps().getFirst().verificationResult()).isNotNull();
         assertThat(response.steps().getFirst().verificationResult().verified()).isTrue();
+        assertThat(response.steps().getFirst().arguments()).isEmpty();
+        assertThat(response.steps().getFirst().reason()).isEqualTo("user requested system load");
         assertThat(response.answer()).contains("check system load");
 
         AuditTrace trace = auditLogService.findTrace(response.traceId()).orElseThrow();
@@ -259,6 +354,7 @@ class AgentOrchestratorTest {
         AgentResponse response = orchestrator.handle(new AgentRequest("unknown tool request", "session-1", "user-1"));
 
         assertThat(response.status()).isEqualTo("PLANNING_FAILED");
+        assertThat(response.answer()).contains("未注册工具").contains("未执行任何工具");
         AuditTrace trace = auditLogService.findTrace(response.traceId()).orElseThrow();
         assertThat(trace.getEvents()).extracting(event -> event.eventType()).contains(
                 AuditEventType.LLM_PLANNING_STARTED,
@@ -276,6 +372,32 @@ class AgentOrchestratorTest {
         assertThat(payload).containsEntry("validationErrorCode", LlmPlanValidationErrorCode.UNKNOWN_TOOL.name());
         assertThat(payload.get("errorMessage")).asString().contains("unknown tool");
     }
+
+    @Test
+    void shouldExplainConfiguredStepSafetyLimitWhenLlmPlanIsTooLarge() {
+        AuditLogService auditLogService = new AuditLogService();
+        TaskPlanner failingPlanner = new LlmJsonTaskPlanner(
+                userInput -> """
+                        {"intentType":"SYSTEM_DIAGNOSIS","summary":"too many probes","steps":[
+                          {"stepId":"step-1","toolName":"inspect_system_load","arguments":{},"reason":"one"},
+                          {"stepId":"step-2","toolName":"inspect_system_load","arguments":{},"reason":"two"},
+                          {"stepId":"step-3","toolName":"inspect_system_load","arguments":{},"reason":"three"},
+                          {"stepId":"step-4","toolName":"inspect_system_load","arguments":{},"reason":"four"},
+                          {"stepId":"step-5","toolName":"inspect_system_load","arguments":{},"reason":"five"},
+                          {"stepId":"step-6","toolName":"inspect_system_load","arguments":{},"reason":"six"}
+                        ]}
+                        """,
+                llmPlannerToolRegistry(),
+                new ObjectMapper()
+        );
+        AgentOrchestrator orchestrator = orchestrator(auditLogService, "load average: 0.10", failingPlanner, readOnlyVerificationOrchestrator());
+
+        AgentResponse response = orchestrator.handle(new AgentRequest("run six diagnostics", "session-1", "user-1"));
+
+        assertThat(response.status()).isEqualTo("PLANNING_FAILED");
+        assertThat(response.steps()).isEmpty();
+        assertThat(response.answer()).contains("单轮 10 步").contains("自动纠偏重试").contains("未执行任何新工具");
+    }
     @Test
     void shouldWaitForApprovalAndSkipExecutionAndVerificationForRestartService() {
         AuditLogService auditLogService = new AuditLogService();
@@ -287,6 +409,8 @@ class AgentOrchestratorTest {
         assertThat(response.steps()).hasSize(1);
         assertThat(response.steps().getFirst().executed()).isFalse();
         assertThat(response.steps().getFirst().verificationResult()).isNull();
+        assertThat(response.steps().getFirst().arguments()).containsEntry("serviceName", "nginx");
+        assertThat(response.steps().getFirst().reason()).isEqualTo("user requested service restart");
 
         assertThat(response.answer()).contains("approvalId=");
 
@@ -479,6 +603,16 @@ class AgentOrchestratorTest {
     }
 
     private AgentOrchestrator orchestrator(AuditLogService auditLogService, ToolExecutionResult systemLoadResult, TaskPlanner taskPlanner, VerificationOrchestrator verificationOrchestrator) {
+        return orchestrator(auditLogService, systemLoadResult, taskPlanner, verificationOrchestrator, new AgentOrchestrationProperties());
+    }
+
+    private AgentOrchestrator orchestrator(
+            AuditLogService auditLogService,
+            ToolExecutionResult systemLoadResult,
+            TaskPlanner taskPlanner,
+            VerificationOrchestrator verificationOrchestrator,
+            AgentOrchestrationProperties orchestrationProperties
+    ) {
         ToolRegistry toolRegistry = new ToolRegistry(List.of(
                 tool(SystemLoadTool.NAME, RiskLevel.LOW, true, false, systemLoadResult),
                 tool(TopProcessesTool.NAME, RiskLevel.LOW, true, false, "PID COMMAND"),
@@ -500,8 +634,51 @@ class AgentOrchestratorTest {
                 toolRegistry,
                 auditLogService,
                 verificationOrchestrator,
-                new ApprovalService(new InMemoryApprovalRepository())
+                new ApprovalService(new InMemoryApprovalRepository()),
+                orchestrationProperties
         );
+    }
+
+    @Test
+    void shouldRetryTransientProviderFailureThenPreserveVerifiedCheckpoint() {
+        AuditLogService auditLogService = new AuditLogService();
+        AtomicInteger calls = new AtomicInteger();
+        LlmPlannerClient flakyClient = userInput -> {
+            if (calls.getAndIncrement() == 0) {
+                return """
+                        {"intentType":"SYSTEM_DIAGNOSIS","summary":"collect baseline","suggestedRiskLevel":"LOW","goalComplete":false,
+                        "steps":[{"stepId":"step-1","actionName":"load","toolName":"get_system_load","arguments":{},"reason":"collect baseline"}]}
+                        """;
+            }
+            throw new LlmProviderException(LlmProviderErrorCode.LLM_PROVIDER_SERVER_ERROR, "temporary upstream failure");
+        };
+        AgentOrchestrationProperties properties = new AgentOrchestrationProperties();
+        properties.setMaxProviderRetriesPerRound(2);
+        properties.setProviderRetryBackoffMs(0);
+        TaskPlanner planner = new LlmJsonTaskPlanner(flakyClient, llmPlannerToolRegistry(), new ObjectMapper());
+        AgentOrchestrator orchestrator = orchestrator(
+                auditLogService,
+                new ToolExecutionResult(SystemLoadTool.NAME, true, "load average: 0.10", "", 0, 5, Instant.now()),
+                planner,
+                readOnlyVerificationOrchestrator(),
+                properties);
+
+        AgentResponse response = orchestrator.handle(new AgentRequest("diagnose service", "session-provider-retry", "operator-1"));
+
+        assertThat(response.status()).as(response.answer()).isEqualTo("PARTIAL_SUCCESS");
+        assertThat(response.steps()).hasSize(1);
+        assertThat(response.steps().getFirst().verificationResult().verified()).isTrue();
+        assertThat(response.answer()).contains("部分诊断已完成", "有界重试后仍不可用");
+        assertThat(response.orchestration().terminationReason()).isEqualTo("PROVIDER_REPLAN_PENDING");
+        assertThat(calls.get()).isEqualTo(4);
+        AuditTrace trace = auditLogService.findTrace(response.traceId()).orElseThrow();
+        assertThat(trace.getEvents()).extracting(event -> event.eventType()).contains(
+                AuditEventType.LLM_PROVIDER_RETRY_SCHEDULED,
+                AuditEventType.LLM_PROVIDER_RETRY_EXHAUSTED,
+                AuditEventType.PLANNING_CHECKPOINT_CREATED
+        );
+        assertThat(trace.getEvents().stream().filter(event -> event.eventType() == AuditEventType.LLM_PROVIDER_RETRY_SCHEDULED))
+                .hasSize(2);
     }
 
     private VerificationOrchestrator readOnlyVerificationOrchestrator() {
@@ -587,7 +764,13 @@ class AgentOrchestratorTest {
         ToolDefinition definition = new ToolDefinition(
                 name,
                 name + " test tool",
-                Map.of(),
+                switch (name) {
+                    case PortUsageTool.NAME -> Map.of("port", "integer: required, 1-65535");
+                    case ServiceStatusTool.NAME, RestartServiceTool.NAME ->
+                            Map.of("serviceName", "string: required, service name");
+                    case TopProcessesTool.NAME -> Map.of("limit", "integer: optional, 1-50");
+                    default -> Map.of();
+                },
                 riskLevel,
                 readOnly,
                 requiresApproval,

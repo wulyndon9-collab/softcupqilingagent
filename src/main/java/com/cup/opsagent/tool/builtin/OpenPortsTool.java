@@ -6,6 +6,7 @@ import com.cup.opsagent.tool.core.OpsTool;
 import com.cup.opsagent.tool.core.ToolCall;
 import com.cup.opsagent.tool.core.ToolDefinition;
 import com.cup.opsagent.tool.core.ToolExecutionResult;
+import com.cup.opsagent.tool.core.ToolExecutionFailureCode;
 import org.springframework.stereotype.Component;
 
 import java.util.Map;
@@ -27,7 +28,8 @@ public class OpenPortsTool extends AbstractBuiltinTool implements OpsTool {
     @Override
     public ToolExecutionResult execute(ToolCall call) {
         if (isWindows()) {
-            return ToolExecutionResult.skipped(NAME, "get_open_ports requires a Linux/Kylin runtime in Phase 1");
+            return ToolExecutionResult.skipped(NAME, "get_open_ports requires a Linux/Kylin runtime in Phase 1",
+                    ToolExecutionFailureCode.CAPABILITY_UNAVAILABLE);
         }
         ToolDefinition definition = definition();
         return commandRunner.run(NAME, CommandTemplateId.GET_OPEN_PORTS, Map.of(), options(definition));

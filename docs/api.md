@@ -74,6 +74,48 @@ Returns payload-free dashboard aggregates for the latest 24-hour UTC window:
 
 Counts are derived from the current approval and audit repositories. The endpoint does not expose audit payloads, canonical arguments, API keys, or provider tokens.
 
+## Planner runtime
+
+### GET `/api/system/planner`
+
+Returns non-secret evidence about the currently bound planner and the configured real provider:
+
+```json
+{
+  "activeMode": "DEMO",
+  "activePlanner": "RULE",
+  "activeProvider": "safeops-deterministic",
+  "activeModel": "rule-planner-v1",
+  "generation": 1,
+  "changedAt": "2026-07-17T00:00:00Z",
+  "changedBy": "startup",
+  "switchAllowed": true,
+  "availableModes": ["DEMO", "REAL_LLM"],
+  "realModeReady": true,
+  "realProvider": "openai-compatible",
+  "realModel": "ops-planner-v1",
+  "realBaseUrlHost": "provider.example.com",
+  "apiKeyConfigured": true,
+  "realModeUnavailableReason": ""
+}
+```
+
+`realModeReady` means the server-side configuration is structurally valid. Provider reachability and response validity are checked by the activation preflight. The response returns only the provider host and `apiKeyConfigured`; it never returns an API key, authorization header, or full secret material.
+
+### PUT `/api/system/planner`
+
+Requires `MANAGE_AGENT_CONFIGURATION` (`ADMIN` in the demo profile).
+
+```json
+{
+  "mode": "REAL_LLM"
+}
+```
+
+The backend calls the real provider for a planning-only preflight, validates the returned plan, and publishes a new immutable planner binding only after success. A successful mode change increments `generation`. Requesting the already-active mode is idempotent and leaves `generation` unchanged. Any failed configuration check, upstream call, or plan validation leaves the previous mode and generation active.
+
+Errors are typed: local configuration/state conflicts use `400` or `409`; provider rate limits use `429`; upstream failures use `502`; timeouts use `504`. Audit records include `PLANNER_MODE_CHANGE_REQUESTED`, `PLANNER_MODE_CHANGED`, and `PLANNER_MODE_CHANGE_REJECTED`.
+
 ## Agent
 
 ### POST `/api/agent/chat`
@@ -97,6 +139,13 @@ Response highlights:
   "traceId": "...",
   "status": "SUCCESS",
   "answer": "...",
+  "planning": {
+    "mode": "REAL_LLM",
+    "planner": "LLM",
+    "provider": "openai-compatible",
+    "model": "ops-planner-v1",
+    "generation": 2
+  },
   "steps": [
     {
       "stepId": "step-1",
@@ -119,18 +168,25 @@ Important statuses:
 | `SUCCESS` | The request completed and verification passed. |
 | `WAITING_APPROVAL` | A high-risk action was blocked until approval. |
 | `VERIFICATION_FAILED` | The command ran but post-check verification failed. |
-| `DENIED` | Policy rejected the planned action. |
+| `BLOCKED` | Intent or policy rejected the request before a permitted execution. |
+| `PLANNING_FAILED` | Planning failed closed; no plan or tool execution is reported as successful. |
 
 ## Approvals
 
 ### GET `/api/approvals`
 
-Lists approval records for the console, ordered by newest first.
+Lists installation-wide approval records visible to an actor with the required permission, ordered by newest first. Query parameters are
+`page` (zero-based, default `0`) and `size` (default `50`, maximum `200`).
 
-Response item:
+Response envelope and item:
 
 ```json
 {
+  "page": 0,
+  "size": 50,
+  "totalItems": 1,
+  "totalPages": 1,
+  "items": [{
   "approvalId": "approval-xxx",
   "traceId": "trace-xxx",
   "stepId": "step-1",
@@ -145,6 +201,7 @@ Response item:
   "expiresAt": "...",
   "decidedAt": null,
   "decidedBy": ""
+  }]
 }
 ```
 
@@ -202,7 +259,9 @@ Response:
 
 ### POST `/api/approvals/execute`
 
-Executes an approved action by lease.
+Persists a globally idempotent `PENDING` execution and returns HTTP `202`; a separately schedulable worker
+claims it with database compare-and-set/`SKIP LOCKED`. Send a stable `Idempotency-Key` header; replay
+returns the same execution instead of creating another job. If omitted, the lease ID is the key.
 
 Request:
 
@@ -220,19 +279,39 @@ Response:
 
 ```json
 {
-  "leaseId": "lease-xxx",
-  "executionSuccess": true,
-  "verified": true,
-  "failureCode": "none",
-  "verificationReason": "..."
+  "executionId": "execution-xxx",
+  "status": "PENDING",
+  "executionSuccess": null,
+  "verified": null,
+  "duplicate": false
 }
 ```
+
+### GET `/api/executions/{executionId}`
+
+Returns execution state to actors with `VIEW_EXECUTION`. Canonical arguments are not
+returned by this endpoint.
+
+### POST `/api/executions/{executionId}/cancel`
+
+Requires `CANCEL_EXECUTION` and a 3–500 character `reason`. A queued/claimed job becomes `CANCELLED`.
+A running job cannot be honestly declared cancelled by the local backend, so it becomes
+`RECOVERY_REQUIRED` pending external reconciliation. Recovery confirmation is rejected until the
+retained worker-lock quarantine expires, preventing an administrator from closing work that may
+still be producing a side effect.
+
+### POST `/api/executions/{executionId}/recover`
+
+Only a human actor with `RECOVER_EXECUTION` may resolve `RECOVERY_REQUIRED`. Allowed resolutions are
+`CONFIRMED_SUCCEEDED`, `CONFIRMED_FAILED`, and `CONFIRMED_CANCELLED`. This is an operator attestation;
+`verified` remains `false` because deterministic verification was not rerun.
 
 ## Audit
 
 ### GET `/api/audit/traces`
 
-Lists audit traces.
+Lists installation-wide audit traces in the same `{items,page,size,totalItems,totalPages}` envelope.
+`page` defaults to `0`; `size` defaults to `50` and is capped at `200`.
 
 ```powershell
 Invoke-RestMethod "http://localhost:8088/api/audit/traces"
@@ -370,3 +449,9 @@ Validation errors return `400` with a structured error payload. Common causes:
 - Missing `approvalId`.
 - Empty `documents` during RAG ingestion.
 - `maxResults` outside `1..20`.
+- Approval/audit `size` outside `1..200`.
+- Planner messages over 20,000 characters or RAG queries over 2,000 characters.
+
+High-cost endpoints have actor/client-address limits. A rejected request returns `429`, error
+code `RATE_LIMITED`, and `Retry-After`. The built-in limiter is single-process only; production mode
+requires a distributed `ApiRateLimiter` adapter.

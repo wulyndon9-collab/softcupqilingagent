@@ -1,0 +1,22 @@
+{
+  "mcpServers": {
+    "safeops-kylin": {
+      "type": "stdio",
+      "command": "ssh",
+      "args": [
+        "-T",
+        "-p",
+        "2222",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=10",
+        "override@127.0.0.1",
+        "java",
+        "-jar",
+        "/home/override/qilingos-safeops-agent-judge/target/qilingos-safeops-agent-0.1.0-SNAPSHOT.jar",
+        "--spring.profiles.active=mcp-stdio"
+      ]
+    }
+  }
+}

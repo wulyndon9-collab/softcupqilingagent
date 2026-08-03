@@ -1,7 +1,10 @@
 package com.cup.opsagent.api;
 
+import com.cup.opsagent.planner.llm.provider.LlmProviderErrorCode;
+import com.cup.opsagent.planner.llm.provider.LlmProviderException;
 import com.cup.opsagent.rag.RagProviderErrorCode;
 import com.cup.opsagent.rag.RagProviderException;
+import com.cup.opsagent.ratelimit.RateLimitExceededException;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -118,6 +121,50 @@ class GlobalApiExceptionHandlerTest {
         assertThat(response.getBody().code()).isEqualTo("RAG_PROVIDER_SERVER_ERROR");
         assertThat(response.getBody().message()).doesNotContain("secret-token");
         assertThat(response.getBody().message()).doesNotContain("sk-validsecret123456789");
+
+        ResponseEntity<ApiErrorResponse> timeout = handler.handleLlmProviderException(
+                new LlmProviderException(LlmProviderErrorCode.LLM_PROVIDER_TIMEOUT, "provider timed out token=secret-value"),
+                request("/api/system/planner")
+        );
+        ResponseEntity<ApiErrorResponse> unauthorized = handler.handleLlmProviderException(
+                new LlmProviderException(
+                        LlmProviderErrorCode.LLM_PROVIDER_UNAUTHORIZED,
+                        "Authorization: Bearer sk-validsecret123456789"
+                ),
+                request("/api/system/planner")
+        );
+
+        assertThat(timeout.getStatusCode()).isEqualTo(HttpStatus.GATEWAY_TIMEOUT);
+        assertThat(timeout.getBody()).isNotNull();
+        assertThat(timeout.getBody().code()).isEqualTo("LLM_PROVIDER_TIMEOUT");
+        assertThat(timeout.getBody().message()).doesNotContain("secret-value");
+        assertThat(unauthorized.getStatusCode()).isEqualTo(HttpStatus.BAD_GATEWAY);
+        assertThat(unauthorized.getBody()).isNotNull();
+        assertThat(unauthorized.getBody().code()).isEqualTo("LLM_PROVIDER_UNAUTHORIZED");
+        assertThat(unauthorized.getBody().message()).doesNotContain("sk-validsecret123456789");
+    }
+
+    @Test
+    void shouldIncludeValidatedRequestIdInUnifiedErrorBody() {
+        MockHttpServletRequest request = request("/api/approvals/approve");
+        request.setAttribute(RequestCorrelationFilter.ATTRIBUTE, "request-123");
+
+        ResponseEntity<ApiErrorResponse> response = handler.handleConflict(
+                new IllegalStateException("approval is not pending"), request);
+
+        assertThat(response.getBody()).isNotNull();
+        assertThat(response.getBody().requestId()).isEqualTo("request-123");
+    }
+
+    @Test
+    void shouldMapLocalRateLimitTo429WithRetryAfter() {
+        ResponseEntity<ApiErrorResponse> response = handler.handleRateLimit(
+                new RateLimitExceededException(17), request("/api/agent/chat"));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+        assertThat(response.getHeaders().getFirst("Retry-After")).isEqualTo("17");
+        assertThat(response.getBody()).isNotNull();
+        assertThat(response.getBody().code()).isEqualTo("RATE_LIMITED");
     }
 
     private MockHttpServletRequest request(String path) {

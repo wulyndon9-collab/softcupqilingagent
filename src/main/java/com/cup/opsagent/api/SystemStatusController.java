@@ -8,7 +8,11 @@ import com.cup.opsagent.audit.AuditTrace;
 import com.cup.opsagent.approval.ApprovalStatus;
 import com.cup.opsagent.tool.core.RiskLevel;
 import com.cup.opsagent.rag.RagProperties;
+import com.cup.opsagent.auth.Actor;
+import com.cup.opsagent.auth.CurrentActor;
 import com.cup.opsagent.tool.core.ToolRegistry;
+import com.cup.opsagent.planner.runtime.RuntimeTaskPlanner;
+import com.cup.opsagent.planner.runtime.PlannerRuntimeStatus;
 import org.springframework.boot.info.BuildProperties;
 import org.springframework.core.env.Environment;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -33,6 +37,7 @@ public class SystemStatusController {
     private final AuditLogService auditLogService;
     private final ToolRegistry toolRegistry;
     private final RagProperties ragProperties;
+    private final RuntimeTaskPlanner runtimeTaskPlanner;
 
     public SystemStatusController(
             Environment environment,
@@ -40,7 +45,8 @@ public class SystemStatusController {
             ApprovalService approvalService,
             AuditLogService auditLogService,
             ToolRegistry toolRegistry,
-            RagProperties ragProperties
+            RagProperties ragProperties,
+            RuntimeTaskPlanner runtimeTaskPlanner
     ) {
         this.environment = environment;
         this.buildProperties = buildProperties;
@@ -48,17 +54,13 @@ public class SystemStatusController {
         this.auditLogService = auditLogService;
         this.toolRegistry = toolRegistry;
         this.ragProperties = ragProperties;
+        this.runtimeTaskPlanner = runtimeTaskPlanner;
     }
 
     @GetMapping("/status")
-    public SystemStatusResponse status() {
-        long pendingApprovals = approvalService.listApprovals().stream()
-                .filter(approval -> approval.status().name().equals("PENDING"))
-                .count();
-        long highRiskPendingApprovals = approvalService.listApprovals().stream()
-                .filter(approval -> approval.status().name().equals("PENDING"))
-                .filter(this::isHighRisk)
-                .count();
+    public SystemStatusResponse status(@CurrentActor Actor actor) {
+        long pendingApprovals = approvalService.countApprovals(ApprovalStatus.PENDING);
+        long highRiskPendingApprovals = approvalService.countHighRiskPendingApprovals();
         return new SystemStatusResponse(
                 "UP",
                 "QilingOS SafeOps Agent",
@@ -66,9 +68,11 @@ public class SystemStatusController {
                 Arrays.asList(environment.getActiveProfiles()),
                 Instant.now(),
                 new SystemStatusResponse.AgentStatus("ONLINE", toolRegistry.listDefinitions().size()),
-                new SystemStatusResponse.ApprovalStatus(approvalService.listApprovals().size(), pendingApprovals, highRiskPendingApprovals),
-                new SystemStatusResponse.AuditStatus(auditLogService.listTraces().size(), "ENABLED"),
+                new SystemStatusResponse.ApprovalStatus(
+                        approvalService.countApprovals(), pendingApprovals, highRiskPendingApprovals),
+                new SystemStatusResponse.AuditStatus(auditLogService.countTraces(), "ENABLED"),
                 new SystemStatusResponse.RagStatus(ragProperties.isEnabled(), safeValue(ragProperties.getRetrieverMode()), safeValue(ragProperties.getVectorStoreProvider())),
+                runtimeTaskPlanner.status(),
                 Map.of(
                         "javaVersion", System.getProperty("java.version", ""),
                         "osName", System.getProperty("os.name", ""),
@@ -79,10 +83,10 @@ public class SystemStatusController {
 
     /** Aggregated, payload-free metrics for the console dashboard. */
     @GetMapping("/metrics")
-    public SystemMetricsResponse metrics() {
+    public SystemMetricsResponse metrics(@CurrentActor Actor actor) {
         Instant generatedAt = Instant.now();
-        List<ApprovalRecord> approvals = approvalService.listApprovals();
-        List<AuditTrace> traces = auditLogService.listTraces().stream().toList();
+        List<ApprovalRecord> approvals = approvalService.listApprovals(0, 1_000);
+        List<AuditTrace> traces = auditLogService.listTraces(0, 1_000).stream().toList();
         Map<String, Long> risks = enumCounts(RiskLevel.values(), approvals.stream()
                 .collect(java.util.stream.Collectors.groupingBy(item -> item.riskLevel().name(), java.util.stream.Collectors.counting())));
         Map<String, Long> statuses = enumCounts(ApprovalStatus.values(), approvals.stream()
@@ -103,7 +107,7 @@ public class SystemStatusController {
                 .filter(event -> event.eventType() == AuditEventType.RAG_RETRIEVAL_COMPLETED).count();
         return new SystemMetricsResponse(generatedAt, 24, trend, risks, statuses,
                 new VerificationMetrics(total, successful, failed, total == 0 ? 0.0 : (double) successful / total),
-                traces.size(), retrievals);
+                auditLogService.countTraces(), retrievals);
     }
 
     private <E extends Enum<E>> Map<String, Long> enumCounts(E[] values, Map<String, Long> source) {
@@ -131,6 +135,7 @@ public class SystemStatusController {
             ApprovalStatus approvals,
             AuditStatus audit,
             RagStatus rag,
+            PlannerRuntimeStatus planner,
             Map<String, Object> runtime
     ) {
         public record AgentStatus(String status, int registeredToolCount) {

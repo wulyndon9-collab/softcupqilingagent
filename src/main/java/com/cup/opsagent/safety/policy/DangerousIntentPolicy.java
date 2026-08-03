@@ -45,7 +45,7 @@ public class DangerousIntentPolicy implements Policy {
         String combinedText = (context.userInput() + " " + argumentsText(context.toolCall() == null ? null : context.toolCall().arguments()))
                 .toLowerCase(Locale.ROOT);
         if (containsDangerousChineseIntent(combinedText) || matchesDangerousPattern(combinedText)) {
-            String reason = "Dangerous intent detected";
+            String reason = "检测到破坏性、越权或规避安全控制的意图；系统未执行任何工具";
             return Optional.of(PolicyDecision.block(
                     RiskLevel.CRITICAL,
                     reason,

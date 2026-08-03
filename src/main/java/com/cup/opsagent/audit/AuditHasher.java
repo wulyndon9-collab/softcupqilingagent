@@ -8,6 +8,8 @@ import java.time.temporal.ChronoUnit;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 
 public final class AuditHasher {
 
@@ -17,6 +19,33 @@ public final class AuditHasher {
     }
 
     public static String hashEvent(AuditEvent event, String previousHash) {
+        if (event != null && event.schemaVersion() >= 2 && event.sequence() > 0) {
+            return hashEvent(event, previousHash, LocalAuditKeyProvider.development().currentKey());
+        }
+        return legacyHashEvent(event, previousHash);
+    }
+
+    public static String hashEvent(AuditEvent event, String previousHash, AuditSigningKey signingKey) {
+        if (event == null) {
+            throw new IllegalArgumentException("event must not be null");
+        }
+        if (signingKey == null) {
+            throw new IllegalArgumentException("audit signing key must not be null");
+        }
+        String canonical = "schemaVersion=" + event.schemaVersion()
+                + "|traceId=" + canonicalValue(event.traceId())
+                + "|sequence=" + event.sequence()
+                + "|eventType=" + canonicalValue(event.eventType() == null ? null : event.eventType().name())
+                + "|eventTime=" + canonicalValue(canonicalInstant(event.eventTime()))
+                + "|success=" + canonicalValue(event.success())
+                + "|payload=" + canonicalValue(event.payload() == null ? Map.of() : event.payload())
+                + "|errorMessage=" + canonicalValue(event.errorMessage())
+                + "|previousHash=" + canonicalValue(previousHash == null ? GENESIS_HASH : previousHash)
+                + "|keyId=" + canonicalValue(signingKey.keyId());
+        return hmacSha256(canonical, signingKey.secret());
+    }
+
+    static String legacyHashEvent(AuditEvent event, String previousHash) {
         if (event == null) {
             throw new IllegalArgumentException("event must not be null");
         }
@@ -80,6 +109,21 @@ public final class AuditHasher {
             return builder.toString();
         } catch (NoSuchAlgorithmException exception) {
             throw new IllegalStateException("SHA-256 is not available", exception);
+        }
+    }
+
+    private static String hmacSha256(String value, byte[] secret) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(secret, "HmacSHA256"));
+            byte[] bytes = mac.doFinal(value.getBytes(StandardCharsets.UTF_8));
+            StringBuilder builder = new StringBuilder(bytes.length * 2);
+            for (byte current : bytes) {
+                builder.append(String.format("%02x", current));
+            }
+            return builder.toString();
+        } catch (java.security.GeneralSecurityException exception) {
+            throw new IllegalStateException("HmacSHA256 is not available", exception);
         }
     }
 }

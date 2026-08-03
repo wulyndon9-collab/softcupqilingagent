@@ -3,6 +3,7 @@ package com.cup.opsagent.rag;
 import com.cup.opsagent.audit.AuditEvent;
 import com.cup.opsagent.audit.AuditEventType;
 import com.cup.opsagent.audit.AuditLogService;
+import com.cup.opsagent.observability.OpsMetrics;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
@@ -17,16 +18,27 @@ public class AuditedRagAugmentor {
     private final RagAugmentor ragAugmentor;
     private final AuditLogService auditLogService;
     private final RagProperties ragProperties;
+    private final OpsMetrics metrics;
 
     @Autowired
-    public AuditedRagAugmentor(RagAugmentor ragAugmentor, AuditLogService auditLogService, RagProperties ragProperties) {
+    public AuditedRagAugmentor(
+            RagAugmentor ragAugmentor,
+            AuditLogService auditLogService,
+            RagProperties ragProperties,
+            OpsMetrics metrics
+    ) {
         this.ragAugmentor = ragAugmentor;
         this.auditLogService = auditLogService;
         this.ragProperties = ragProperties;
+        this.metrics = metrics == null ? OpsMetrics.NOOP : metrics;
+    }
+
+    public AuditedRagAugmentor(RagAugmentor ragAugmentor, AuditLogService auditLogService, RagProperties ragProperties) {
+        this(ragAugmentor, auditLogService, ragProperties, OpsMetrics.NOOP);
     }
 
     public AuditedRagAugmentor(RagAugmentor ragAugmentor, AuditLogService auditLogService) {
-        this(ragAugmentor, auditLogService, new RagProperties());
+        this(ragAugmentor, auditLogService, new RagProperties(), OpsMetrics.NOOP);
     }
 
     public RagAugmentationResult augment(String traceId, String userInput) {
@@ -49,6 +61,7 @@ public class AuditedRagAugmentor {
                     result,
                     durationMs(startedAt)
             )));
+            metrics.ragRetrieval("success", Duration.between(startedAt, Instant.now()));
             return result;
         } catch (RuntimeException exception) {
             auditLogService.append(traceId, AuditEvent.failure(traceId, AuditEventType.RAG_RETRIEVAL_FAILED, failurePayload(
@@ -56,6 +69,7 @@ public class AuditedRagAugmentor {
                     durationMs(startedAt),
                     exception
             ), safeErrorMessage(exception)));
+            metrics.ragRetrieval("failure", Duration.between(startedAt, Instant.now()));
             throw exception;
         }
     }

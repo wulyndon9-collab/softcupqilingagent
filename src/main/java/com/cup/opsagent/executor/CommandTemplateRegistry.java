@@ -2,6 +2,7 @@ package com.cup.opsagent.executor;
 
 import com.cup.opsagent.safety.validation.NumericArgumentValidator;
 import com.cup.opsagent.safety.validation.ServiceNameValidator;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
@@ -12,6 +13,13 @@ import java.util.regex.Pattern;
 public class CommandTemplateRegistry {
 
     private static final Pattern PORT_ARGUMENT_PATTERN = Pattern.compile("^:([1-9][0-9]{0,4})$");
+    private final boolean restartSystemdUserMode;
+
+    public CommandTemplateRegistry(
+            @Value("${ops-agent.execution.restart-systemd-user-mode:false}") boolean restartSystemdUserMode
+    ) {
+        this.restartSystemdUserMode = restartSystemdUserMode;
+    }
 
     CommandSpec build(
             CommandTemplateId templateId,
@@ -97,9 +105,12 @@ public class CommandTemplateRegistry {
     CommandSpec restartService(String serviceName, long timeoutMs, int outputLimitBytes) {
         String safeServiceName = ServiceNameValidator.extract(serviceName)
                 .orElseThrow(() -> new IllegalArgumentException("serviceName is invalid"));
+        List<String> command = restartSystemdUserMode
+                ? List.of("systemctl", "--user", "restart", "--", safeServiceName)
+                : List.of("systemctl", "restart", "--", safeServiceName);
         return checked(new CommandSpec(
                 CommandTemplateId.RESTART_SERVICE,
-                List.of("systemctl", "restart", "--", safeServiceName),
+                command,
                 timeoutMs,
                 outputLimitBytes
         ));
@@ -108,9 +119,12 @@ public class CommandTemplateRegistry {
     CommandSpec verifyServiceActive(String serviceName, long timeoutMs, int outputLimitBytes) {
         String safeServiceName = ServiceNameValidator.extract(serviceName)
                 .orElseThrow(() -> new IllegalArgumentException("serviceName is invalid"));
+        List<String> command = restartSystemdUserMode
+                ? List.of("systemctl", "--user", "is-active", "--", safeServiceName)
+                : List.of("systemctl", "is-active", "--", safeServiceName);
         return checked(new CommandSpec(
                 CommandTemplateId.VERIFY_SERVICE_ACTIVE,
-                List.of("systemctl", "is-active", "--", safeServiceName),
+                command,
                 timeoutMs,
                 outputLimitBytes
         ));
@@ -182,15 +196,21 @@ public class CommandTemplateRegistry {
     }
 
     private boolean matchesRestartService(List<String> command) {
-        return command.size() == 4
-                && command.subList(0, 3).equals(List.of("systemctl", "restart", "--"))
-                && isSafeServiceName(command.get(3));
+        List<String> prefix = restartSystemdUserMode
+                ? List.of("systemctl", "--user", "restart", "--")
+                : List.of("systemctl", "restart", "--");
+        return command.size() == prefix.size() + 1
+                && command.subList(0, prefix.size()).equals(prefix)
+                && isSafeServiceName(command.getLast());
     }
 
     private boolean matchesVerifyServiceActive(List<String> command) {
-        return command.size() == 4
-                && command.subList(0, 3).equals(List.of("systemctl", "is-active", "--"))
-                && isSafeServiceName(command.get(3));
+        List<String> prefix = restartSystemdUserMode
+                ? List.of("systemctl", "--user", "is-active", "--")
+                : List.of("systemctl", "is-active", "--");
+        return command.size() == prefix.size() + 1
+                && command.subList(0, prefix.size()).equals(prefix)
+                && isSafeServiceName(command.getLast());
     }
 
     private boolean isSafeServiceName(String serviceName) {

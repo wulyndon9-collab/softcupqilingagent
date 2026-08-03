@@ -133,6 +133,20 @@ class AuditedRagAugmentorTest {
         assertThat(started.payload()).containsEntry("maxResults", 3);
     }
 
+    @Test
+    void plannerRetrievalUsesTheSingleKnowledgeDomain() {
+        AuditLogService auditLogService = new AuditLogService();
+        AuditTrace trace = auditLogService.startTrace("nginx 502");
+        StubKnowledgeRetriever retriever = new StubKnowledgeRetriever(List.of(), false);
+        AuditedRagAugmentor augmentor = new AuditedRagAugmentor(
+                new RagAugmentor(retriever, new RagContextFactory()), auditLogService);
+
+        augmentor.augment(trace.getTraceId(), "nginx 502");
+
+        assertThat(retriever.seenQueries()).singleElement().satisfies(query ->
+                assertThat(query.filters()).isEmpty());
+    }
+
     private AuditEvent event(List<AuditEvent> events, AuditEventType eventType) {
         return events.stream()
                 .filter(event -> event.eventType() == eventType)

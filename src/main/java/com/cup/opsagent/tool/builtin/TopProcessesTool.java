@@ -6,6 +6,7 @@ import com.cup.opsagent.tool.core.OpsTool;
 import com.cup.opsagent.tool.core.ToolCall;
 import com.cup.opsagent.tool.core.ToolDefinition;
 import com.cup.opsagent.tool.core.ToolExecutionResult;
+import com.cup.opsagent.tool.core.ToolExecutionFailureCode;
 import org.springframework.stereotype.Component;
 
 import java.util.Map;
@@ -27,7 +28,8 @@ public class TopProcessesTool extends AbstractBuiltinTool implements OpsTool {
     @Override
     public ToolExecutionResult execute(ToolCall call) {
         if (isWindows()) {
-            return ToolExecutionResult.skipped(NAME, "get_top_processes requires a Linux/Kylin runtime in Phase 1");
+            return ToolExecutionResult.skipped(NAME, "get_top_processes requires a Linux/Kylin runtime in Phase 1",
+                    ToolExecutionFailureCode.CAPABILITY_UNAVAILABLE);
         }
         ToolDefinition definition = definition();
         return commandRunner.run(NAME, CommandTemplateId.GET_TOP_PROCESSES, Map.of(), options(definition));

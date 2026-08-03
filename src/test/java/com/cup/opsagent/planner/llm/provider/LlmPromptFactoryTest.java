@@ -50,7 +50,9 @@ class LlmPromptFactoryTest {
         assertThat(systemPrompt).contains("must not output shell commands");
         assertThat(systemPrompt).contains("must not claim that any operation has completed");
         assertThat(systemPrompt).contains("must not fabricate tool execution results");
-        assertThat(systemPrompt).contains("Maximum steps: 5");
+        assertThat(systemPrompt).contains("at most 5 tool steps");
+        assertThat(systemPrompt).contains("goalComplete=false");
+        assertThat(systemPrompt).contains("Never repeat a tool call");
     }
 
     @Test
@@ -64,7 +66,8 @@ class LlmPromptFactoryTest {
                 .filter(view -> view.name().equals(RestartServiceTool.NAME))
                 .findFirst()
                 .orElseThrow();
-        assertThat(restartService.inputSchema()).containsKey("serviceName");
+        assertThat(restartService.inputSchema()).containsEntry("type", "object");
+        assertThat(((Map<?, ?>) restartService.inputSchema().get("properties")).containsKey("serviceName")).isTrue();
         assertThat(restartService.readOnly()).isFalse();
         assertThat(restartService.requiresApproval()).isTrue();
 
@@ -156,7 +159,7 @@ class LlmPromptFactoryTest {
                 riskLevel,
                 readOnly,
                 requiresApproval,
-                PermissionRequirement.NONE,
+                readOnly ? PermissionRequirement.READ_ONLY_OS : PermissionRequirement.SERVICE_CONTROL,
                 1000,
                 1024,
                 true

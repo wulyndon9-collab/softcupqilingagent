@@ -2,6 +2,9 @@ package com.cup.opsagent.executor;
 
 import com.cup.opsagent.tool.core.ToolExecutionFailureCode;
 import com.cup.opsagent.tool.core.ToolExecutionResult;
+import com.cup.opsagent.planner.llm.provider.LlmSafeLogSanitizer;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
@@ -18,10 +21,12 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.Semaphore;
 
 @Component
 public class CommandRunner {
 
+    private static final Logger LOGGER = LoggerFactory.getLogger(CommandRunner.class);
     private static final Set<String> DENIED_SHELL_EXECUTABLES = Set.of(
             "sh",
             "bash",
@@ -37,15 +42,24 @@ public class CommandRunner {
     );
     private final CommandTemplateRegistry commandTemplateRegistry;
     private final ProcessLauncher processLauncher;
+    private final Semaphore concurrencyLimit;
 
     @Autowired
     public CommandRunner(CommandTemplateRegistry commandTemplateRegistry) {
-        this(commandTemplateRegistry, new ProcessBuilderProcessLauncher());
+        this(commandTemplateRegistry, new ProcessBuilderProcessLauncher(), 8);
     }
 
     CommandRunner(CommandTemplateRegistry commandTemplateRegistry, ProcessLauncher processLauncher) {
+        this(commandTemplateRegistry, processLauncher, 8);
+    }
+
+    CommandRunner(CommandTemplateRegistry commandTemplateRegistry, ProcessLauncher processLauncher, int maxConcurrency) {
         this.commandTemplateRegistry = Objects.requireNonNull(commandTemplateRegistry, "commandTemplateRegistry must not be null");
         this.processLauncher = Objects.requireNonNull(processLauncher, "processLauncher must not be null");
+        if (maxConcurrency <= 0 || maxConcurrency > 128) {
+            throw new IllegalArgumentException("maxConcurrency must be between 1 and 128");
+        }
+        this.concurrencyLimit = new Semaphore(maxConcurrency, true);
     }
 
     public ToolExecutionResult run(
@@ -85,6 +99,17 @@ public class CommandRunner {
             return result(toolName, false, "", "command does not match template: " + spec.templateId(), null, startedAt, ToolExecutionFailureCode.COMMAND_TEMPLATE_MISMATCH);
         }
 
+        if (spec.templateId() == CommandTemplateId.RESTART_SERVICE
+                || spec.templateId() == CommandTemplateId.VERIFY_SERVICE_ACTIVE) {
+            LOGGER.info("Executing fixed service template={} systemdScope={}",
+                    spec.templateId(), spec.command().contains("--user") ? "user" : "system");
+        }
+
+        if (!concurrencyLimit.tryAcquire()) {
+            return result(toolName, false, "", "tool execution concurrency limit reached", null, startedAt,
+                    ToolExecutionFailureCode.EXECUTION_CONCURRENCY_LIMIT_REACHED);
+        }
+
         Process process = null;
         try {
             process = processLauncher.start(spec.command());
@@ -94,13 +119,19 @@ public class CommandRunner {
 
             boolean completed = currentProcess.waitFor(spec.timeoutMs(), TimeUnit.MILLISECONDS);
             if (!completed) {
-                currentProcess.destroyForcibly();
+                terminateProcessTree(currentProcess);
+                LOGGER.warn("Fixed command template={} timed out after {} ms",
+                        spec.templateId(), spec.timeoutMs());
                 return result(toolName, false, stdoutFuture.getNow(""), "command timed out", null, startedAt, ToolExecutionFailureCode.COMMAND_TIMEOUT);
             }
 
             String stdout = stdoutFuture.join();
             String stderr = stderrFuture.join();
             int exitCode = currentProcess.exitValue();
+            if (exitCode != 0) {
+                LOGGER.warn("Fixed command template={} failed exitCode={} stderr={}",
+                        spec.templateId(), exitCode, LlmSafeLogSanitizer.sanitizeForAudit(stderr));
+            }
             return result(toolName, exitCode == 0, stdout, stderr, exitCode, startedAt);
         } catch (IOException exception) {
             return result(toolName, false, "", safeMessage(exception, "process start failed"), null, startedAt, ToolExecutionFailureCode.PROCESS_START_FAILED);
@@ -109,9 +140,25 @@ public class CommandRunner {
             return result(toolName, false, "", "command interrupted", null, startedAt, ToolExecutionFailureCode.COMMAND_INTERRUPTED);
         } finally {
             if (process != null && process.isAlive()) {
-                process.destroyForcibly();
+                terminateProcessTree(process);
             }
+            concurrencyLimit.release();
         }
+    }
+
+    private void terminateProcessTree(Process process) {
+        try {
+            process.descendants().forEach(handle -> {
+                try {
+                    handle.destroyForcibly();
+                } catch (RuntimeException ignored) {
+                    // Continue terminating the rest of the isolated process tree.
+                }
+            });
+        } catch (RuntimeException ignored) {
+            // Some test and platform Process implementations do not expose ProcessHandle.
+        }
+        process.destroyForcibly();
     }
 
     private boolean usesDeniedShellWrapper(List<String> command) {

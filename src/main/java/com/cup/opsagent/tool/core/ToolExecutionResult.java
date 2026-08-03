@@ -1,6 +1,7 @@
 package com.cup.opsagent.tool.core;
 
 import java.time.Instant;
+import java.util.Map;
 
 public record ToolExecutionResult(
         String toolName,
@@ -10,7 +11,12 @@ public record ToolExecutionResult(
         Integer exitCode,
         long durationMs,
         Instant executedAt,
-        ToolExecutionFailureCode failureCode
+        ToolExecutionFailureCode failureCode,
+        Map<String, Object> structuredOutput,
+        boolean truncated,
+        boolean redacted,
+        String evidenceHash,
+        String hostId
 ) {
     public ToolExecutionResult {
         if (toolName == null || toolName.isBlank()) {
@@ -25,6 +31,23 @@ public record ToolExecutionResult(
         stdout = stdout == null ? "" : stdout;
         stderr = stderr == null ? "" : stderr;
         executedAt = executedAt == null ? Instant.now() : executedAt;
+        structuredOutput = structuredOutput == null ? Map.of() : Map.copyOf(structuredOutput);
+        evidenceHash = evidenceHash == null ? "" : evidenceHash;
+        hostId = hostId == null ? "" : hostId;
+    }
+
+    public ToolExecutionResult(
+            String toolName,
+            boolean success,
+            String stdout,
+            String stderr,
+            Integer exitCode,
+            long durationMs,
+            Instant executedAt,
+            ToolExecutionFailureCode failureCode
+    ) {
+        this(toolName, success, stdout, stderr, exitCode, durationMs, executedAt, failureCode,
+                Map.of(), stdout != null && stdout.contains("[output truncated]"), false, "", "");
     }
 
     public ToolExecutionResult(
@@ -36,10 +59,20 @@ public record ToolExecutionResult(
             long durationMs,
             Instant executedAt
     ) {
-        this(toolName, success, stdout, stderr, exitCode, durationMs, executedAt, null);
+        this(toolName, success, stdout, stderr, exitCode, durationMs, executedAt, null,
+                Map.of(), stdout != null && stdout.contains("[output truncated]"), false, "", "");
     }
 
     public static ToolExecutionResult skipped(String toolName, String reason) {
-        return new ToolExecutionResult(toolName, false, "", reason, null, 0, Instant.now());
+        return skipped(toolName, reason, ToolExecutionFailureCode.RESTRICTED_REQUEST_REJECTED);
+    }
+
+    public static ToolExecutionResult skipped(
+            String toolName,
+            String reason,
+            ToolExecutionFailureCode failureCode
+    ) {
+        return new ToolExecutionResult(
+                toolName, false, "", reason, null, 0, Instant.now(), failureCode);
     }
 }

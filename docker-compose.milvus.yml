@@ -11,6 +11,7 @@ services:
       ETCD_AUTO_COMPACTION_MODE: revision
       ETCD_AUTO_COMPACTION_RETENTION: "1000"
       ETCD_QUOTA_BACKEND_BYTES: "4294967296"
+    restart: unless-stopped
     volumes:
       - safeops_milvus_etcd:/etcd
     healthcheck:
@@ -29,8 +30,9 @@ services:
       MINIO_ACCESS_KEY: minioadmin
       MINIO_SECRET_KEY: minioadmin
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
+    restart: unless-stopped
     volumes:
       - safeops_milvus_minio:/minio_data
     healthcheck:
@@ -49,8 +51,9 @@ services:
       ETCD_ENDPOINTS: etcd:2379
       MINIO_ADDRESS: minio:9000
     ports:
-      - "19530:19530"
-      - "9091:9091"
+      - "127.0.0.1:19530:19530"
+      - "127.0.0.1:9091:9091"
+    restart: unless-stopped
     volumes:
       - safeops_milvus_data:/var/lib/milvus
     depends_on:

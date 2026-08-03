@@ -69,4 +69,21 @@ class LlmSafeLogSanitizerTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("maxLength");
     }
+
+    @Test
+    void shouldRedactPasswordsCookiesJwtPemAndUrlSecretsAndNeutralizeNewlines() {
+        String jwt = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJhY3Rvci0xIn0.signaturevalue123";
+        String pem = "-----BEGIN PRIVATE KEY-----\nsecretmaterial\n-----END PRIVATE KEY-----";
+        String input = "password=hunter2 Cookie: session=abcdef " + jwt
+                + " https://example.test/cb?token=url-token-value\nforged-log " + pem;
+
+        String sanitized = LlmSafeLogSanitizer.sanitizeForAudit(input);
+
+        assertThat(sanitized).contains("password=[REDACTED]")
+                .contains("Cookie: [REDACTED]")
+                .contains("token=[REDACTED]")
+                .contains("\\n")
+                .doesNotContain("hunter2", "session=abcdef", jwt, "url-token-value", "secretmaterial")
+                .doesNotContain("\n");
+    }
 }

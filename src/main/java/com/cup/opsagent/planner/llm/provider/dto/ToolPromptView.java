@@ -5,7 +5,7 @@ import java.util.Map;
 public record ToolPromptView(
         String name,
         String description,
-        Map<String, String> inputSchema,
+        Map<String, Object> inputSchema,
         boolean readOnly,
         boolean requiresApproval
 ) {

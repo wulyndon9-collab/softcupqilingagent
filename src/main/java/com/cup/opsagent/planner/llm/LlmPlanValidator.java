@@ -3,6 +3,7 @@ package com.cup.opsagent.planner.llm;
 import com.cup.opsagent.tool.core.ToolDefinition;
 import com.cup.opsagent.tool.core.ToolRegistry;
 
+import java.util.List;
 import java.util.Map;
 
 public class LlmPlanValidator {
@@ -61,10 +62,13 @@ public class LlmPlanValidator {
         return value.trim();
     }
 
+    @SuppressWarnings("unchecked")
     private void validateArguments(ToolDefinition definition, Map<String, Object> arguments) {
-        Map<String, String> schema = definition.inputSchema() == null ? Map.of() : definition.inputSchema();
+        Map<String, Object> schema = definition.inputSchema() == null ? Map.of() : definition.inputSchema();
+        Map<String, Object> properties = (Map<String, Object>) schema.getOrDefault("properties", Map.of());
+        List<String> required = (List<String>) schema.getOrDefault("required", List.of());
         for (Map.Entry<String, Object> argument : arguments.entrySet()) {
-            if (!schema.containsKey(argument.getKey())) {
+            if (!properties.containsKey(argument.getKey())) {
                 throw failure(
                         LlmPlanValidationErrorCode.UNSUPPORTED_ARGUMENT,
                         "LLM planner returned unsupported argument '" + argument.getKey() + "' for tool: " + definition.name()
@@ -72,8 +76,8 @@ public class LlmPlanValidator {
             }
             validateArgumentValueLength(argument.getKey(), argument.getValue());
         }
-        schema.forEach((argumentName, rule) -> {
-            if (rule != null && rule.toLowerCase().contains("required") && !arguments.containsKey(argumentName)) {
+        required.forEach(argumentName -> {
+            if (!arguments.containsKey(argumentName)) {
                 throw failure(
                         LlmPlanValidationErrorCode.REQUIRED_ARGUMENT_MISSING,
                         "LLM planner missed required argument '" + argumentName + "' for tool: " + definition.name()

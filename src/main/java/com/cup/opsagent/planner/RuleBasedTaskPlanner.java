@@ -9,6 +9,13 @@ import com.cup.opsagent.tool.builtin.ServiceStatusTool;
 import com.cup.opsagent.tool.builtin.SystemLoadTool;
 import com.cup.opsagent.tool.builtin.TopProcessesTool;
 import com.cup.opsagent.tool.core.RiskLevel;
+import com.cup.opsagent.tool.os.ContainerInspectionTool;
+import com.cup.opsagent.tool.os.FilesystemInspectionTool;
+import com.cup.opsagent.tool.os.NetworkInspectionTool;
+import com.cup.opsagent.tool.os.ProcessInspectionTool;
+import com.cup.opsagent.tool.os.ResourceInspectionTool;
+import com.cup.opsagent.tool.os.SecurityInspectionTool;
+import com.cup.opsagent.tool.os.FilesystemInspectionTool;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
@@ -23,7 +30,9 @@ import java.util.regex.Pattern;
 public class RuleBasedTaskPlanner implements TaskPlanner {
 
     private static final Pattern PORT_PATTERN = Pattern.compile("(?<!\\d)(\\d{1,5})(?!\\d)");
-    private static final Pattern SERVICE_PATTERN = Pattern.compile("(?i)(nginx|sshd|ssh|mysql|postgresql|redis|docker|firewalld)");
+    private static final Pattern SERVICE_PATTERN = Pattern.compile(
+            "(?i)(safeops-judge-demo|nginx|sshd|ssh|mysql|postgresql|redis|docker|firewalld)"
+    );
 
     @Override
     public TaskPlan plan(String userInput) {
@@ -39,6 +48,12 @@ public class RuleBasedTaskPlanner implements TaskPlanner {
             );
         }
 
+        if (containsDeepIncidentDiagnosisIntent(normalized)) {
+            return serviceName(input)
+                    .map(this::deepIncidentDiagnosisPlan)
+                    .orElseGet(() -> unknownPlan("无法识别需要深度诊断的服务名"));
+        }
+
         if (containsRestartIntent(normalized)) {
             return serviceName(input)
                     .map(serviceName -> singleStepPlan(
@@ -51,6 +66,18 @@ public class RuleBasedTaskPlanner implements TaskPlanner {
                             "重启服务属于中风险操作，必须进入审批流程"
                     ))
                     .orElseGet(() -> unknownPlan("无法识别需要重启的服务名"));
+        }
+
+        if (containsContainerInspectionIntent(normalized)) {
+            return containerInspectionPlan();
+        }
+
+        if (containsSecurityInspectionIntent(normalized)) {
+            return securityInspectionPlan();
+        }
+
+        if (containsFilesystemInspectionIntent(normalized)) {
+            return filesystemInspectionPlan();
         }
 
         Optional<Integer> port = port(input);
@@ -134,6 +161,30 @@ public class RuleBasedTaskPlanner implements TaskPlanner {
         return input.contains("重启") || input.contains("restart");
     }
 
+    private boolean containsContainerInspectionIntent(String input) {
+        return input.contains("容器") || input.contains("docker") || input.contains("podman")
+                || input.contains("container");
+    }
+
+    private boolean containsSecurityInspectionIntent(String input) {
+        return input.contains("安全巡检") || input.contains("主机安全") || input.contains("登录失败")
+                || input.contains("sudo") || input.contains("防火墙") || input.contains("selinux")
+                || input.contains("apparmor") || input.contains("security audit");
+    }
+
+    private boolean containsFilesystemInspectionIntent(String input) {
+        return input.contains("文件系统") || input.contains("inode") || input.contains("挂载点")
+                || input.contains("挂载选项") || input.contains("目录占用") || input.contains("磁盘目录")
+                || input.contains("filesystem") || input.contains("directory usage");
+    }
+
+    private boolean containsDeepIncidentDiagnosisIntent(String input) {
+        return input.contains("深度诊断")
+                || input.contains("全面诊断")
+                || input.contains("事故诊断")
+                || (input.contains("incident") && (input.contains("diagnos") || input.contains("triage")));
+    }
+
     private boolean containsPortIntent(String input) {
         return input.contains("端口") || input.contains("port");
     }
@@ -201,6 +252,72 @@ public class RuleBasedTaskPlanner implements TaskPlanner {
             String reason
     ) {
         return new TaskPlan(intentType, summary, riskLevel, List.of(step("step-1", actionName, toolName, arguments, reason)));
+    }
+
+    private TaskPlan deepIncidentDiagnosisPlan(String serviceName) {
+        List<PlanStep> steps = new ArrayList<>();
+        steps.add(step("step-1", "collect-host-load", ResourceInspectionTool.NAME,
+                Map.of("operation", "LOAD"), "先采集主机负载，建立事故时间点资源基线"));
+        steps.add(step("step-2", "collect-memory-pressure", ResourceInspectionTool.NAME,
+                Map.of("operation", "MEMORY"), "检查内存和交换区压力，排除资源耗尽"));
+        steps.add(step("step-3", "collect-disk-pressure", ResourceInspectionTool.NAME,
+                Map.of("operation", "DISK"), "检查文件系统容量，排除磁盘写满导致的服务故障"));
+        steps.add(step("step-4", "collect-process-evidence", ProcessInspectionTool.NAME,
+                Map.of("operation", "LIST"), "采集高 CPU 进程及父子关系证据"));
+        steps.add(step("step-5", "collect-listening-sockets", NetworkInspectionTool.NAME,
+                Map.of("operation", "LISTENING"), "检查监听端口和 Socket Owner，验证服务暴露面"));
+        steps.add(step("step-6", "collect-filesystem-capacity", FilesystemInspectionTool.NAME,
+                Map.of("operation", "FILESYSTEMS"), "补充文件系统类型、容量和挂载点证据，识别写满风险"));
+        steps.add(step("step-7", "collect-inode-pressure", FilesystemInspectionTool.NAME,
+                Map.of("operation", "INODES"), "检查 inode 使用率，排除小文件耗尽导致的服务故障"));
+        return new TaskPlan(
+                "DEEP_INCIDENT_DIAGNOSIS",
+                "对 " + serviceName + " 执行只读生产事故深度诊断",
+                RiskLevel.LOW,
+                steps
+        );
+    }
+
+    private TaskPlan containerInspectionPlan() {
+        List<PlanStep> steps = new ArrayList<>();
+        steps.add(step("step-1", "list-containers", ContainerInspectionTool.NAME,
+                Map.of("operation", "LIST"), "列出 Docker 或 Podman 容器及其运行状态"));
+        steps.add(step("step-2", "find-unhealthy-containers", ContainerInspectionTool.NAME,
+                Map.of("operation", "HEALTH"), "定位健康检查失败的容器"));
+        steps.add(step("step-3", "collect-container-resources", ContainerInspectionTool.NAME,
+                Map.of("operation", "RESOURCES"), "采集容器 CPU、内存和 I/O 证据"));
+        steps.add(step("step-4", "list-container-images", ContainerInspectionTool.NAME,
+                Map.of("operation", "IMAGES"), "核对容器镜像清单与版本证据"));
+        return new TaskPlan("CONTAINER_INSPECTION", "执行只读容器运行时巡检", RiskLevel.LOW, steps);
+    }
+
+    private TaskPlan securityInspectionPlan() {
+        List<PlanStep> steps = new ArrayList<>();
+        steps.add(step("step-1", "collect-login-failures", SecurityInspectionTool.NAME,
+                Map.of("operation", "LOGIN_FAILURES", "minutes", 60, "lines", 100),
+                "采集最近一小时 SSH 认证事件"));
+        steps.add(step("step-2", "collect-sudo-activity", SecurityInspectionTool.NAME,
+                Map.of("operation", "SUDO_ACTIVITY", "minutes", 60, "lines", 100),
+                "采集最近一小时 sudo 提权活动"));
+        steps.add(step("step-3", "inspect-firewall", SecurityInspectionTool.NAME,
+                Map.of("operation", "FIREWALL"), "读取 firewalld 或 nftables 当前规则"));
+        steps.add(step("step-4", "inspect-mac-status", SecurityInspectionTool.NAME,
+                Map.of("operation", "MAC_STATUS"), "读取 SELinux 或 AppArmor 强制访问控制状态"));
+        return new TaskPlan("HOST_SECURITY_INSPECTION", "执行只读主机安全巡检", RiskLevel.LOW, steps);
+    }
+
+    private TaskPlan filesystemInspectionPlan() {
+        List<PlanStep> steps = new ArrayList<>();
+        steps.add(step("step-1", "collect-filesystem-usage", FilesystemInspectionTool.NAME,
+                Map.of("operation", "FILESYSTEMS"), "采集文件系统容量、类型和挂载点"));
+        steps.add(step("step-2", "collect-inode-pressure", FilesystemInspectionTool.NAME,
+                Map.of("operation", "INODES"), "检查 inode 使用率，排除小文件耗尽"));
+        steps.add(step("step-3", "collect-mount-options", FilesystemInspectionTool.NAME,
+                Map.of("operation", "MOUNTS"), "读取挂载来源、类型和安全选项"));
+        steps.add(step("step-4", "collect-var-usage", FilesystemInspectionTool.NAME,
+                Map.of("operation", "DIRECTORY_USAGE", "scope", "VAR"),
+                "在固定 /var 范围内定位一级目录容量压力"));
+        return new TaskPlan("FILESYSTEM_INSPECTION", "执行只读文件系统巡检", RiskLevel.LOW, steps);
     }
 
     private PlanStep step(String stepId, String actionName, String toolName, Map<String, Object> arguments, String reason) {

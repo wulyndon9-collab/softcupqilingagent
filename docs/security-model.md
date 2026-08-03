@@ -29,6 +29,32 @@ flowchart LR
     classDef untrusted fill:#7f1d1d,stroke:#ef4444,color:#fff;
 ```
 
+## Authentication boundary
+
+SafeOps provides two explicit authentication modes:
+
+- The default development mode accepts `X-Actor-*` headers so local examples and offline demonstrations remain simple. These headers are untrusted and must not be exposed as a production identity boundary.
+- The `jwt-auth` profile enables Spring Security OAuth2 Resource Server. Every `/api/**` request requires a verified Bearer JWT; `@CurrentActor` is built only from verified claims, and forged `X-Actor-*` headers are ignored.
+
+Enable the production boundary with:
+
+```text
+SPRING_PROFILES_ACTIVE=prod,jwt-auth,postgres
+SAFEOPS_AUTH_ISSUER_URI=https://identity.example.com/realms/safeops
+SAFEOPS_AUTH_AUDIENCE=safeops-api
+```
+
+Supported actor claims:
+
+```text
+actor_id or preferred_username or sub
+actor_type
+roles
+permissions
+```
+
+The issuer must sign tokens and publish standard OIDC discovery/JWK metadata. The health and info actuator endpoints remain public; application APIs require authentication.
+
 ## Defense layers
 
 ### 1. API validation
@@ -60,7 +86,7 @@ Examples:
 
 ### 4. Approval workflow
 
-Approval records include action identity and action hash. Approval creates a time-limited lease. Execution must use the approved lease and matching action.
+Approval records include action identity and action hash. Approval creates a time-limited lease. Execution must use the approved lease and matching action. Lease consumption is atomic in both repository implementations: PostgreSQL uses a conditional update and the in-memory implementation uses a per-key atomic computation. Concurrent attempts to consume the same lease allow only one caller to proceed.
 
 ### 5. Command execution safety
 
@@ -89,11 +115,11 @@ For read-only tools, the verifier requires successful execution and non-empty ou
 
 ### 7. Audit trace
 
-Every major lifecycle event is recorded under a trace. Integrity checks help detect accidental or malicious trace tampering.
+Every major lifecycle event is recorded under an installation-wide trace. Version 2 events use a monotonically increasing sequence and HMAC-SHA256 over the trace, sequence, timestamp, event, payload, previous hash, schema, and key ID. JDBC appends perform a real trace-row version update and hold that write lock before reading the chain head, so concurrent application instances cannot sign the same sequence from stale snapshots. This detects mutation with the signing key kept outside the database, but it is not an external transparency log.
 
 ## RAG-specific controls
 
-RAG knowledge is used only as context. It must not bypass:
+RAG knowledge is used only as context in the installation-wide security domain. Direct search and planner retrieval are permission guarded, bounded, and treated as untrusted planner context. They must not bypass:
 
 ```text
 Plan validation
@@ -142,14 +168,18 @@ private certificates
 
 ## Known limitations
 
-- The project currently focuses on backend safety controls and demo-ready operations flows.
-- A production deployment should add authentication, authorization, tenant isolation, persistent secret management, and full RBAC UI.
-- Approval list/search APIs can be expanded for a production-grade console.
+- Demo mode deliberately accepts client-provided actor headers and must remain isolated from production traffic.
+- JWT mode requires an external OIDC issuer; this repository does not issue user credentials.
+- Audit HMAC chains detect database-only mutation. V7 durably queues privacy-reduced latest chain heads for idempotent external publication, but the repository does not ship an immutable destination adapter; an attacker who controls both PostgreSQL and signing keys can still rewrite history when no external acknowledgement exists.
+- Execution records, idempotency keys, worker locks, heartbeats, and recovery states are persistent. They provide effectively-once API behavior and prevent automatic retry of uncertain non-idempotent work; no design can guarantee atomic exactly-once behavior across PostgreSQL and arbitrary host side effects.
+- The API now persists and returns queued work before a separately configurable worker claims it. Queued cancellation and human-only recovery administration are implemented. The local backend cannot actively kill a running execution by execution ID; running cancellation therefore becomes `RECOVERY_REQUIRED`. The `RemoteExecutionClient` SPI still needs a hardened mTLS implementation.
+- RAG currently uses one installation-wide corpus. Document/group/user-specific ACL expressions, deletion propagation, and expiry enforcement are not implemented.
 
 ## Security roadmap
 
-- Add explicit OpenAPI security documentation.
-- Add dependency review workflow.
-- Add role-aware approval listing APIs.
+- Supply production implementations of `AuditAnchorPublisher` and, where required, a native Vault/KMS `AuditKeyProvider`. Production rejects local substitutes and supports protected mounted secret files or deployment-supplied beans.
+- Replace bounded offset pagination with a versioned cursor contract and add richer role-aware filters.
+- Supply a distributed `ApiRateLimiter` implementation; production fails closed when only the local limiter is available.
+- Add a remote executor with mTLS and host capability tokens.
 - Add signed release artifacts.
 - Add production deployment hardening guide.

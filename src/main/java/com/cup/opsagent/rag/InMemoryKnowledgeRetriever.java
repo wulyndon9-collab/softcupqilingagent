@@ -39,6 +39,9 @@ public class InMemoryKnowledgeRetriever implements KnowledgeRetriever {
 
         List<ScoredDocument> scoredDocuments = new ArrayList<>();
         for (KnowledgeDocument document : documents) {
+            if (!matchesFilters(document, query.filters())) {
+                continue;
+            }
             double score = score(document, terms);
             if (score > 0) {
                 scoredDocuments.add(new ScoredDocument(document, score));
@@ -51,6 +54,14 @@ public class InMemoryKnowledgeRetriever implements KnowledgeRetriever {
                 .limit(query.maxResults())
                 .map(scored -> toRetrievedKnowledge(scored.document(), scored.score()))
                 .toList();
+    }
+
+    private boolean matchesFilters(KnowledgeDocument document, java.util.Map<String, String> filters) {
+        if (filters == null || filters.isEmpty()) {
+            return true;
+        }
+        return filters.entrySet().stream()
+                .allMatch(filter -> filter.getValue().equals(document.metadata().get(filter.getKey())));
     }
 
     private RetrievedKnowledge toRetrievedKnowledge(KnowledgeDocument document, double score) {

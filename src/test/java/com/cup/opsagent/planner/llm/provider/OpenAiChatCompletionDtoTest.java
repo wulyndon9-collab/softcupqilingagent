@@ -67,6 +67,41 @@ class OpenAiChatCompletionDtoTest {
     }
 
     @Test
+    void shouldNormalizeArrayContentAndIgnoreProviderMetadata() throws Exception {
+        OpenAiChatCompletionResponse response = objectMapper.readValue("""
+                {
+                  "id":"vendor-request-id",
+                  "usage":{"prompt_tokens":12,"completion_tokens":8},
+                  "choices":[{
+                    "index":0,
+                    "finish_reason":"stop",
+                    "message":{
+                      "role":"assistant",
+                      "reasoning_content":"provider-specific reasoning is not plan content",
+                      "content":[
+                        {"type":"text","text":"{\\"intentType\\":\\"DIAGNOSTIC\\","},
+                        {"type":"text","text":"\\"summary\\":\\"ok\\",\\"steps\\":[]}"},
+                        {"type":"image","image_url":"ignored"}
+                      ]
+                    }
+                  }]
+                }
+                """, OpenAiChatCompletionResponse.class);
+
+        assertThat(extractor.extractContent(response))
+                .isEqualTo("{\"intentType\":\"DIAGNOSTIC\",\"summary\":\"ok\",\"steps\":[]}");
+    }
+
+    @Test
+    void shouldAcceptLegacyChoiceTextAsSafeFallback() throws Exception {
+        OpenAiChatCompletionResponse response = objectMapper.readValue("""
+                {"choices":[{"text":"{\\"intentType\\":\\"DIAGNOSTIC\\",\\"summary\\":\\"ok\\",\\"steps\\":[]}"}]}
+                """, OpenAiChatCompletionResponse.class);
+
+        assertThat(extractor.extractContent(response)).contains("DIAGNOSTIC");
+    }
+
+    @Test
     void shouldRejectNullOrEmptyChoices() {
         assertThatThrownBy(() -> extractor.extractContent(null))
                 .isInstanceOfSatisfying(LlmProviderException.class, exception ->

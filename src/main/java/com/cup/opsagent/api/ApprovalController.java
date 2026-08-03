@@ -2,8 +2,6 @@ package com.cup.opsagent.api;
 
 import com.cup.opsagent.approval.ApprovalRecord;
 import com.cup.opsagent.approval.ApprovalService;
-import com.cup.opsagent.approval.ApprovedActionExecutor;
-import com.cup.opsagent.approval.ApprovedActionResult;
 import com.cup.opsagent.approval.ExecutionLease;
 import com.cup.opsagent.audit.AuditEvent;
 import com.cup.opsagent.audit.AuditEventType;
@@ -11,6 +9,8 @@ import com.cup.opsagent.audit.AuditLogService;
 import com.cup.opsagent.auth.Actor;
 import com.cup.opsagent.auth.ApproverPolicy;
 import com.cup.opsagent.auth.CurrentActor;
+import com.cup.opsagent.execution.ExecutionCoordinator;
+import com.cup.opsagent.execution.ExecutionOutcome;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -20,6 +20,8 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.time.Instant;
@@ -32,33 +34,45 @@ import java.util.Map;
 public class ApprovalController {
 
     private final ApprovalService approvalService;
-    private final ApprovedActionExecutor approvedActionExecutor;
+    private final ExecutionCoordinator executionCoordinator;
     private final AuditLogService auditLogService;
     private final ApproverPolicy approverPolicy;
 
     public ApprovalController(
             ApprovalService approvalService,
-            ApprovedActionExecutor approvedActionExecutor,
+            ExecutionCoordinator executionCoordinator,
             AuditLogService auditLogService,
             ApproverPolicy approverPolicy
     ) {
         this.approvalService = approvalService;
-        this.approvedActionExecutor = approvedActionExecutor;
+        this.executionCoordinator = executionCoordinator;
         this.auditLogService = auditLogService;
         this.approverPolicy = approverPolicy;
     }
 
     @GetMapping
-    public List<ApprovalSummaryResponse> listApprovals() {
-        return approvalService.listApprovals().stream()
+    public PageResponse<ApprovalSummaryResponse> listApprovals(
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "50") int size,
+            @CurrentActor Actor actor
+    ) {
+        PageParameters pagination = new PageParameters(page, size);
+        List<ApprovalSummaryResponse> items = approvalService.listApprovals(
+                        pagination.offset(), pagination.size()).stream()
                 .map(ApprovalSummaryResponse::from)
                 .toList();
+        return PageResponse.of(items, pagination, approvalService.countApprovals());
     }
 
     @GetMapping("/{approvalId}")
-    public ApprovalDetailResponse getApproval(@PathVariable String approvalId) {
+    public ApprovalDetailResponse getApproval(@PathVariable String approvalId, @CurrentActor Actor actor) {
         return approvalService.findApproval(approvalId)
-                .map(ApprovalDetailResponse::from)
+                .map(approval -> ApprovalDetailResponse.from(
+                        approval,
+                        actor != null && actor.hasPermission(com.cup.opsagent.auth.Permission.EXECUTE_APPROVED_ACTION)
+                                ? approvalService.findLeaseByApproval(approval.approvalId()).orElse(null)
+                                : null
+                ))
                 .orElseThrow(() -> new java.util.NoSuchElementException("approval not found: " + approvalId));
     }
 
@@ -67,6 +81,7 @@ public class ApprovalController {
             @Valid @RequestBody ApprovalDecisionRequest request,
             @CurrentActor Actor actor
     ) {
+        requireIdentifiedActor(actor);
         ApprovalRecord pendingApproval = approvalService.findApproval(request.approvalId()).orElseThrow();
         approverPolicy.assertCanApprove(actor, pendingApproval);
         ExecutionLease lease = approvalService.approve(request.approvalId(), actor.actorId());
@@ -90,6 +105,7 @@ public class ApprovalController {
             @Valid @RequestBody ApprovalDecisionRequest request,
             @CurrentActor Actor actor
     ) {
+        requireIdentifiedActor(actor);
         ApprovalRecord pendingApproval = approvalService.findApproval(request.approvalId()).orElseThrow();
         approverPolicy.assertCanReject(actor, pendingApproval);
         ApprovalRecord approval = approvalService.reject(request.approvalId(), actor.actorId());
@@ -106,15 +122,18 @@ public class ApprovalController {
     }
 
     @PostMapping("/execute")
-    public ApprovedExecutionResponse execute(
+    public ResponseEntity<ApprovedExecutionResponse> execute(
             @Valid @RequestBody ApprovedExecutionRequest request,
+            @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey,
             @CurrentActor Actor actor
     ) {
+        requireIdentifiedActor(actor);
         ExecutionLease lease = approvalService.findLease(request.leaseId()).orElseThrow();
         ApprovalRecord approval = approvalService.findApproval(lease.approvalId()).orElseThrow();
         approverPolicy.assertCanExecuteApprovedAction(actor, approval);
-        ApprovedActionResult result = approvedActionExecutor.execute(request.leaseId(), request.toolName(), request.arguments());
-        return ApprovedExecutionResponse.from(result);
+        ExecutionOutcome result = executionCoordinator.submit(
+                idempotencyKey, lease, approval, request.toolName(), request.arguments());
+        return ResponseEntity.accepted().body(ApprovedExecutionResponse.from(result));
     }
 
     private Map<String, Object> payload(Object... entries) {
@@ -126,6 +145,12 @@ public class ApprovalController {
             }
         }
         return Map.copyOf(result);
+    }
+
+    private void requireIdentifiedActor(Actor actor) {
+        if (actor == null || "demo-anonymous".equals(actor.actorId())) {
+            throw new IllegalArgumentException("an explicit actor identity is required for approval decisions and execution");
+        }
     }
 
     public record ApprovalSummaryResponse(
@@ -179,9 +204,12 @@ public class ApprovalController {
             Instant createdAt,
             Instant expiresAt,
             Instant decidedAt,
-            String decidedBy
+            String decidedBy,
+            String executionLeaseId,
+            Instant executionLeaseExpiresAt,
+            boolean executionLeaseConsumed
     ) {
-        static ApprovalDetailResponse from(ApprovalRecord approval) {
+        static ApprovalDetailResponse from(ApprovalRecord approval, ExecutionLease lease) {
             return new ApprovalDetailResponse(
                     approval.approvalId(),
                     approval.traceId(),
@@ -195,9 +223,12 @@ public class ApprovalController {
                     approval.reason(),
                     approval.actionHash(),
                     approval.createdAt(),
-                    approval.expiresAt(),
-                    approval.decidedAt(),
-                    approval.decidedBy()
+                approval.expiresAt(),
+                approval.decidedAt(),
+                approval.decidedBy(),
+                lease == null ? "" : lease.leaseId(),
+                lease == null ? null : lease.expiresAt(),
+                lease != null && lease.consumed()
             );
         }
     }
@@ -243,24 +274,31 @@ public class ApprovalController {
     public record ApprovedExecutionRequest(
             @NotBlank String leaseId,
             @NotBlank String toolName,
-            @NotNull Map<String, Object> arguments
+            @NotNull @jakarta.validation.constraints.Size(max = 64) Map<String, Object> arguments
     ) {
     }
 
     public record ApprovedExecutionResponse(
+            String executionId,
             String leaseId,
-            boolean executionSuccess,
-            boolean verified,
+            String status,
+            Boolean executionSuccess,
+            Boolean verified,
             String failureCode,
-            String verificationReason
+            String verificationReason,
+            boolean duplicate
     ) {
-        static ApprovedExecutionResponse from(ApprovedActionResult result) {
+        static ApprovedExecutionResponse from(ExecutionOutcome result) {
+            var execution = result.execution();
             return new ApprovedExecutionResponse(
-                    result.lease().leaseId(),
-                    result.executionResult().success(),
-                    result.verificationResult().verified(),
-                    result.executionResult().failureCode() == null ? "none" : result.executionResult().failureCode().name(),
-                    result.verificationResult().reason()
+                    execution.executionId(),
+                    execution.leaseId(),
+                    execution.status().name(),
+                    execution.executionSuccess(),
+                    execution.verified(),
+                    execution.failureCode().isBlank() ? "none" : execution.failureCode(),
+                    execution.verificationReason(),
+                    result.duplicate()
             );
         }
     }

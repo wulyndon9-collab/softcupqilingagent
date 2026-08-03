@@ -27,6 +27,16 @@ class LlmProviderPropertiesTest {
     }
 
     @Test
+    void shouldAcceptOfficialGlm47OpenAiCompatibleBaseUrl() {
+        LlmProviderProperties properties = validProperties();
+        properties.setBaseUrl("https://open.bigmodel.cn/api/paas/v4");
+
+        properties.validateForLlmMode();
+
+        assertThat(properties.safeBaseUrlHost()).isEqualTo("open.bigmodel.cn");
+    }
+
+    @Test
     void shouldFailClosedWhenRequiredConfigIsMissing() {
         LlmProviderProperties properties = validProperties();
         properties.setApiKey(" ");
@@ -86,6 +96,7 @@ class LlmProviderPropertiesTest {
         properties.setBaseUrl("https://api.example.com/v1");
         properties.setApiKey("sk-validsecret123456789");
         properties.setModel("test-model");
+        properties.setResponseFormatJsonObject(false);
         return properties;
     }
 }

@@ -54,6 +54,52 @@ class OpenAiCompatibleLlmPlannerClientTest {
     }
 
     @Test
+    void shouldAcceptGlmCompatibleResponsesWithReasoningAndUsageExtensions() {
+        LlmProviderProperties properties = validProperties();
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        OpenAiCompatibleLlmPlannerClient client = client(properties, builder);
+
+        server.expect(requestTo("https://api.example.com/v1/chat/completions"))
+                .andRespond(withSuccess("""
+                        {
+                          "choices": [{
+                            "finish_reason": "stop",
+                            "index": 0,
+                            "message": {
+                              "role": "assistant",
+                              "content": "{\\"intentType\\":\\"DIAGNOSTIC\\",\\"summary\\":\\"ok\\",\\"steps\\":[]}",
+                              "reasoning_content": "hidden provider reasoning"
+                            }
+                          }],
+                          "created": 1784291501,
+                          "id": "glm-request-id",
+                          "model": "glm-4.7",
+                          "usage": {"completion_tokens": 1, "prompt_tokens": 1, "total_tokens": 2}
+                        }
+                        """, MediaType.APPLICATION_JSON));
+
+        assertThat(client.createPlanJson("检查系统负载")).contains("DIAGNOSTIC");
+        server.verify();
+    }
+
+    @Test
+    void shouldAcceptGlmCompatibleJsonEvenWhenProviderUsesNonJsonContentType() {
+        LlmProviderProperties properties = validProperties();
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        OpenAiCompatibleLlmPlannerClient client = client(properties, builder);
+
+        server.expect(requestTo("https://api.example.com/v1/chat/completions"))
+                .andRespond(withSuccess("""
+                        {"choices":[{"message":{"role":"assistant","content":"{\\"intentType\\":\\"DIAGNOSTIC\\",\\"summary\\":\\"ok\\",\\"steps\\":[]}","reasoning_content":"provider extension"}}]}
+                        """, MediaType.TEXT_PLAIN));
+
+        assertThat(client.createPlanJson("检查系统负载")).contains("DIAGNOSTIC");
+        server.verify();
+    }
+
+    @Test
     void shouldFailClosedBeforeHttpWhenProviderConfigIsMissing() {
         LlmProviderProperties properties = validProperties();
         properties.setApiKey(" ");

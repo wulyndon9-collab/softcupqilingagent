@@ -31,5 +31,5 @@ jobs:
           java-version: "21"
           cache: maven
 
-      - name: Run default test suite
-        run: mvn -B test
+      - name: Run verification (includes PostgreSQL Testcontainers concurrency tests)
+        run: mvn -B verify

@@ -1,0 +1,57 @@
+services:
+  backend:
+    build: .
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    cap_drop: ["ALL"]
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      SPRING_PROFILES_ACTIVE: prod,jwt-auth,postgres,mcp-http
+      SAFEOPS_AUTH_ISSUER_URI: ${SAFEOPS_AUTH_ISSUER_URI:?set an HTTPS issuer}
+      SAFEOPS_AUTH_AUDIENCE: ${SAFEOPS_AUTH_AUDIENCE:?include both API and safeops-mcp audiences}
+      SAFEOPS_MCP_AUDIENCE: ${SAFEOPS_MCP_AUDIENCE:-safeops-mcp}
+      SAFEOPS_MCP_ALLOWED_HOSTS: ${SAFEOPS_MCP_ALLOWED_HOSTS:?set the public MCP host and port}
+      SAFEOPS_MCP_ALLOWED_ORIGINS: ${SAFEOPS_MCP_ALLOWED_ORIGINS:-}
+      SAFEOPS_POSTGRES_URL: ${SAFEOPS_POSTGRES_URL:?use a managed PostgreSQL endpoint}
+      SAFEOPS_POSTGRES_USER: ${SAFEOPS_POSTGRES_USER:?set a least-privilege database user}
+      SAFEOPS_POSTGRES_PASSWORD: ${SAFEOPS_POSTGRES_PASSWORD:?inject from a secret store}
+      SAFEOPS_RATE_LIMIT_MODE: ${SAFEOPS_RATE_LIMIT_MODE:?must be distributed with an external adapter}
+      SAFEOPS_DB_STATEMENT_TIMEOUT_SECONDS: ${SAFEOPS_DB_STATEMENT_TIMEOUT_SECONDS:-15}
+      SAFEOPS_DB_STATEMENT_TIMEOUT_MS: ${SAFEOPS_DB_STATEMENT_TIMEOUT_MS:-15000}
+      SAFEOPS_DB_LOCK_TIMEOUT_MS: ${SAFEOPS_DB_LOCK_TIMEOUT_MS:-5000}
+      EXECUTION_BACKEND: ${EXECUTION_BACKEND:?must be remote with a RemoteExecutionClient adapter}
+      EXECUTION_WORKER_ENABLED: ${EXECUTION_WORKER_ENABLED:-true}
+      SAFEOPS_AUDIT_KEY_PROVIDER: file
+      SAFEOPS_AUDIT_CURRENT_KEY_ID: ${SAFEOPS_AUDIT_CURRENT_KEY_ID:?set the current signing key id}
+      SAFEOPS_AUDIT_KEY_DIRECTORY: /run/secrets/safeops-audit
+      SAFEOPS_AUDIT_ANCHOR_MODE: ${SAFEOPS_AUDIT_ANCHOR_MODE:?must be external with an immutable publisher adapter}
+      OPS_AGENT_LLM_PROVIDER: openai-compatible
+      SAFEOPS_LLM_API_KEY: ${SAFEOPS_LLM_API_KEY:?inject from a secret store}
+      OPS_AGENT_LLM_BASE_URL: ${OPS_AGENT_LLM_BASE_URL:?set the provider endpoint}
+      OPS_AGENT_LLM_MODEL: ${OPS_AGENT_LLM_MODEL:?set the model id}
+    volumes:
+      - "${SAFEOPS_AUDIT_KEY_HOST_DIRECTORY:?mount a protected audit key directory}:/run/secrets/safeops-audit:ro"
+    ports:
+      - "127.0.0.1:8088:8088"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://localhost:8088/actuator/health/readiness"]
+      interval: 15s
+      timeout: 5s
+      retries: 8
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 2g
+        reservations:
+          cpus: "0.25"
+          memory: 512m
+
+# This example intentionally does not run or expose PostgreSQL, Milvus, MinIO, or etcd.
+# Production deployments must use separately secured/managed dependencies and a TLS reverse proxy.
+# The stock image contains only the bounded single-process limiter. Build/deploy an ApiRateLimiter
+# adapter (for example Redis/Bucket4j) before setting SAFEOPS_RATE_LIMIT_MODE=distributed.

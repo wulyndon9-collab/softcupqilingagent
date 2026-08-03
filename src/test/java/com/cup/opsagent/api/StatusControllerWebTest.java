@@ -46,6 +46,8 @@ class StatusControllerWebTest {
                 .andExpect(jsonPath("$.approvals.highRiskPending").isNumber())
                 .andExpect(jsonPath("$.audit.integrityMode").value("ENABLED"))
                 .andExpect(jsonPath("$.rag.vectorStoreProvider").value("in-memory"))
+                .andExpect(jsonPath("$.planner.activeMode").value("DEMO"))
+                .andExpect(jsonPath("$.planner.generation").isNumber())
                 .andExpect(jsonPath("$.runtime.javaVersion").isString());
     }
 

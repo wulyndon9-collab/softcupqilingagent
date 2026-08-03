@@ -24,6 +24,7 @@ public class LlmJsonTaskPlanner implements TraceAwareTaskPlanner {
     private final ObjectMapper strictObjectMapper;
     private final RagProperties ragProperties;
     private final AuditedRagAugmentor auditedRagAugmentor;
+    private final LangGraphPlanningWorkflow planningWorkflow;
 
     public LlmJsonTaskPlanner(LlmPlannerClient llmPlannerClient, ToolRegistry toolRegistry, ObjectMapper objectMapper) {
         this(llmPlannerClient, toolRegistry, objectMapper, new RagProperties(), null);
@@ -43,6 +44,9 @@ public class LlmJsonTaskPlanner implements TraceAwareTaskPlanner {
                 .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, true);
         this.ragProperties = ragProperties == null ? new RagProperties() : ragProperties;
         this.auditedRagAugmentor = auditedRagAugmentor;
+        this.planningWorkflow = new LangGraphPlanningWorkflow(
+                llmPlannerClient, this.ragProperties, this.auditedRagAugmentor
+        );
     }
 
     @Override
@@ -63,7 +67,8 @@ public class LlmJsonTaskPlanner implements TraceAwareTaskPlanner {
                     validator.requireText(response.intentType(), "intentType"),
                     validator.requireText(response.summary(), "summary"),
                     parseSuggestedRisk(response.suggestedRiskLevel()),
-                    List.of()
+                    List.of(),
+                    goalComplete(response)
             );
         }
         List<PlanStep> steps = response.steps().stream()
@@ -73,26 +78,25 @@ public class LlmJsonTaskPlanner implements TraceAwareTaskPlanner {
                 validator.requireText(response.intentType(), "intentType"),
                 validator.requireText(response.summary(), "summary"),
                 highestToolRisk(steps),
-                steps
+                steps,
+                goalComplete(response)
         );
     }
 
-    private String createPlanJson(String userInput, String traceId) {
-        if (!shouldUseRag(traceId)) {
-            return llmPlannerClient.createPlanJson(userInput);
-        }
-        RagAugmentationResult ragResult = auditedRagAugmentor.augment(traceId, userInput);
-        return llmPlannerClient.createPlanJson(userInput, ragResult.context());
+    private boolean goalComplete(LlmPlanResponse response) {
+        // Backward compatible with providers that have not yet adopted the optional continuation signal.
+        return response.goalComplete() == null || response.goalComplete();
     }
 
-    private boolean shouldUseRag(String traceId) {
-        return ragProperties.isEnabled() && auditedRagAugmentor != null && traceId != null && !traceId.isBlank();
+    private String createPlanJson(String userInput, String traceId) {
+        return planningWorkflow.createPlanJson(userInput, traceId);
     }
 
     private LlmPlanResponse parse(String json) {
         if (json == null || json.isBlank()) {
             throw new IllegalArgumentException("LLM planner returned blank JSON");
         }
+        json = unwrapJsonCodeFence(json);
         if (json.length() > MAX_RAW_JSON_LENGTH) {
             throw new LlmPlanValidationException(
                     LlmPlanValidationErrorCode.RESPONSE_TOO_LARGE,
@@ -104,6 +108,22 @@ public class LlmJsonTaskPlanner implements TraceAwareTaskPlanner {
         } catch (Exception exception) {
             throw new IllegalArgumentException("LLM planner returned invalid plan JSON", exception);
         }
+    }
+
+    private String unwrapJsonCodeFence(String value) {
+        String stripped = value.strip();
+        if (!stripped.startsWith("```") || !stripped.endsWith("```")) {
+            return stripped;
+        }
+        int firstLineEnd = stripped.indexOf('\n');
+        if (firstLineEnd < 0) {
+            return stripped;
+        }
+        String opener = stripped.substring(0, firstLineEnd).trim().toLowerCase();
+        if (!opener.equals("```") && !opener.equals("```json")) {
+            return stripped;
+        }
+        return stripped.substring(firstLineEnd + 1, stripped.length() - 3).strip();
     }
 
     private PlanStep toPlanStep(LlmPlanStepResponse step) {

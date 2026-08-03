@@ -8,13 +8,14 @@ QilingOS SafeOps Agent is a Spring Boot based intelligent operations agent for s
 
 ## SafeOps Console
 
-The repository includes a modern React + TypeScript security-operations command center in [`web/`](web/). It provides an Agent Chat experience, approval center, audit hash-chain viewer, RAG/Milvus knowledge console, and system connection settings. The console automatically switches to clearly marked Demo Mode when the backend is unavailable.
+The repository includes a modern React + TypeScript security-operations command center in [`web/`](web/). It provides an Agent Chat experience, approval center, audit hash-chain viewer, RAG/Milvus knowledge console, and system connection settings. Read-only dashboard pages may show clearly marked sample data when the backend is unavailable; Agent Chat and planner switching fail closed and never manufacture a successful plan or execution.
 
 The Console is engineered as a portfolio-grade frontend: route-level code splitting, typed API adapters, reusable safety-domain components, responsive command-center UI, and independent Web Console CI-ready build/lint/typecheck commands.
 
 ```powershell
 cd web
-npm install
+npm ci
+npm test
 npm run dev
 ```
 
@@ -29,10 +30,16 @@ See [`web/README.md`](web/README.md) for integration, demo mode, build, and prev
 - Approval workflow for high-risk actions such as service restart.
 - Audit trace with hash-chain integrity support.
 - Rule-based, fake LLM, and OpenAI-compatible LLM planner modes.
+- Atomic runtime switching between deterministic `DEMO` planning and a real external `REAL_LLM` planner, with planning-only preflight and per-request generation evidence.
 - RAG knowledge ingestion and search APIs.
 - In-memory vector store for local tests and demos.
 - Milvus vector store with configurable `autoindex`, `hnsw`, and `ivf-flat` index types.
 - Real Milvus HNSW and IVF_FLAT integration tests.
+- MCP Java SDK 2.0.0 server with production Streamable HTTP and controlled local stdio profiles.
+- Eight fixed-argv OS inspection plugins covering process, network, logs, services, resources, filesystems,
+  containers, and host security; a signed-response validating remote executor gateway; and approval-gated
+  persistent service restart execution.
+- Deterministic Schema, Intent, Tool Argument, Policy, Approval, Restricted Executor, Verifier, and Audit chain.
 
 ## Tech stack
 
@@ -109,6 +116,39 @@ RAG is disabled by default:
 ```properties
 ops-agent.rag.enabled=false
 ```
+
+## Planner runtime modes
+
+`DEMO` and `REAL_LLM` are planner modes, not deployment profiles.
+
+- `DEMO` uses deterministic, offline-capable planning for stable judging and recovery.
+- `REAL_LLM` uses a real OpenAI-compatible `/chat/completions` provider to generate candidate plans.
+- Both modes keep Schema, Intent Safety, Policy, Approval, Restricted Executor, Verifier, and Audit under deterministic server control.
+- Each request captures one immutable planner `generation`; an in-flight request never changes planner midway.
+- Activating `REAL_LLM` performs a planning-only provider preflight before one atomic binding swap. Failure leaves the previous mode and generation active.
+- API keys are read only from backend environment or secret management and are never returned to the browser.
+
+Runtime switching is enabled by the `demo` profile and forcibly disabled whenever `prod` is active. To test a real provider locally:
+
+```powershell
+$env:SAFEOPS_LLM_PROVIDER="openai-compatible"
+$env:SAFEOPS_LLM_BASE_URL="https://provider.example.com/v1"
+$env:SAFEOPS_LLM_MODEL="<model-name>"
+$env:SAFEOPS_LLM_API_KEY="<from-secret-manager>"
+# Optional provider compatibility switches:
+$env:SAFEOPS_LLM_THINKING_MODE="disabled" # enabled, disabled, or empty
+$env:SAFEOPS_LLM_RESPONSE_FORMAT_JSON_OBJECT="true" # false if unsupported
+.\scripts\start-demo.ps1 -SkipMilvus
+# Open System Settings, verify provider/model/key state, then select REAL_LLM.
+Remove-Item Env:SAFEOPS_LLM_API_KEY
+```
+
+The compatibility layer ignores additive provider envelope fields such as
+request IDs, token usage, finish reasons, and reasoning metadata. It accepts
+text returned as a string, text-part array, or legacy `choice.text`, and it
+normalizes a single JSON code fence before applying the strict SafeOps plan
+schema. Unknown plan fields, unregistered tools, and unsupported tool arguments
+remain fail-closed because they affect execution safety.
 
 ## Start local Milvus
 
@@ -273,10 +313,10 @@ push to main
 pull_request to main
 ```
 
-Command:
+Command (real PostgreSQL Testcontainers concurrency tests run when Docker is available):
 
 ```bash
-mvn -B test
+mvn -B verify
 ```
 
 ### Milvus RAG integration
@@ -296,6 +336,43 @@ weekly schedule: UTC Saturday 18:30, Beijing time Sunday 02:30
 
 This workflow starts temporary etcd, MinIO, and Milvus containers, then runs the real HNSW and IVF_FLAT integration tests.
 
+## Production JWT authentication
+
+The default profile retains header-based actors strictly for local demos. Production deployments must activate all three fail-closed profiles and configure a trusted OIDC issuer, audience, PostgreSQL credentials, and audit signing key:
+
+```powershell
+$env:SPRING_PROFILES_ACTIVE="prod,jwt-auth,postgres"
+$env:SAFEOPS_PLANNER_MODE="llm"
+$env:SAFEOPS_PLANNER_RUNTIME_SWITCH_ENABLED="false"
+$env:SAFEOPS_LLM_PROVIDER="openai-compatible"
+$env:SAFEOPS_LLM_BASE_URL="https://provider.example.com/v1"
+$env:SAFEOPS_LLM_MODEL="<approved-model>"
+$env:SAFEOPS_LLM_API_KEY="<from-secret-store>"
+$env:SAFEOPS_AUTH_ISSUER_URI="https://identity.example.com/realms/safeops"
+$env:SAFEOPS_AUTH_AUDIENCE="safeops-api"
+$env:SAFEOPS_POSTGRES_URL="jdbc:postgresql://db.example.internal:5432/safeops"
+$env:SAFEOPS_POSTGRES_USER="safeops_app"
+$env:SAFEOPS_POSTGRES_PASSWORD="<from-secret-store>"
+$env:SAFEOPS_AUDIT_KEY_PROVIDER="file"
+$env:SAFEOPS_AUDIT_CURRENT_KEY_ID="audit-2026-01"
+$env:SAFEOPS_AUDIT_KEY_DIRECTORY="C:\safeops-secrets\audit"
+$env:SAFEOPS_RATE_LIMIT_MODE="distributed"
+```
+
+For MCP production access, add `mcp-http` to the active profiles, include `safeops-mcp` in the trusted JWT
+audiences, and configure an explicit non-loopback Host allowlist. Production also requires deployment-provided
+`RemoteExecutionClient`, distributed rate-limit, and immutable audit-anchor adapters; the stock application does
+not pretend these external trust boundaries exist. Local stdio is never accepted with `prod`.
+
+See [`docs/mcp-operations.md`](docs/mcp-operations.md) for the protocol surface, OS tools, security chain,
+resources, Inspector commands, and Codex/generic MCP Host examples.
+
+The audit directory contains `<key-id>.key` files with Base64-encoded keys of at least 32 bytes. Keep historical files read-only, use a new key ID for rotation, and perform a controlled restart after changing `SAFEOPS_AUDIT_CURRENT_KEY_ID`; never overwrite old key material under the same ID. Linux rejects files readable by other users or writable/executable by the group. A Vault Agent, CSI driver, or container secret mount can populate this directory without placing key bytes in process environment variables.
+
+Production provider, model, or API-key changes also require a controlled process restart. The runtime switch is intentionally disabled under `prod` and is not a credential-reload mechanism.
+
+With `jwt-auth`, all `/api/**` endpoints require a verified Bearer JWT. Issuer, audience, signature, expiry, and not-before are validated. Actor identity, roles, and permissions are derived from configurable verified claims; client-supplied `X-Actor-*` headers are ignored. The application runs as one installation-wide security domain. `prod` refuses to start with demo auth, H2, a fake LLM, HTTP issuer, blank audience, weak database credentials, local audit key/anchor providers, missing database timeouts, or an in-memory rate limiter. The deployment must provide distributed `ApiRateLimiter` and immutable `AuditAnchorPublisher` beans. See [`docs/production-readiness.md`](docs/production-readiness.md), [`docs/operations.md`](docs/operations.md), [`docs/database-migrations.md`](docs/database-migrations.md), and [`docker-compose.production.example.yml`](docker-compose.production.example.yml).
+
 ## Secrets and safety
 
 Never commit real credentials. These values must be stored in environment variables or CI secret management:
@@ -303,6 +380,7 @@ Never commit real credentials. These values must be stored in environment variab
 ```text
 SAFEOPS_RAG_MILVUS_TOKEN
 SAFEOPS_RAG_EMBEDDING_API_KEY
+SAFEOPS_LLM_API_KEY
 ```
 
 Ignored local files include:
@@ -359,12 +437,16 @@ Open `http://localhost:8080`. The backend is exposed on `http://localhost:8088`.
 Project-level documentation:
 
 ```text
-docs/api.md
-docs/architecture.md
-docs/security-model.md
-docs/roadmap.md
+docs/competition-project-zh.md
 docs/demo-script-zh.md
+docs/architecture.md
+docs/api.md
+docs/security-model.md
+docs/mcp-operations.md
+docs/roadmap.md
 ```
+
+比赛申报、PPT 提炼和答辩可先阅读 [`docs/competition-project-zh.md`](docs/competition-project-zh.md)，现场演示按 [`docs/demo-script-zh.md`](docs/demo-script-zh.md) 执行。
 
 Main RAG implementation and operations notes:
 
@@ -383,3 +465,4 @@ docs/teaching/
 - Default Java CI passes on GitHub Actions.
 - Real Milvus HNSW and IVF_FLAT integration workflow passes on GitHub Actions.
 - Local default test suite passes with real Milvus tests skipped by default.
+- MCP Streamable HTTP A/B/C tests, a real stdio subprocess smoke test, and MCP Inspector smoke calls are included.

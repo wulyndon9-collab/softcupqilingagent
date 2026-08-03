@@ -7,6 +7,7 @@ import com.cup.opsagent.tool.core.OpsTool;
 import com.cup.opsagent.tool.core.ToolCall;
 import com.cup.opsagent.tool.core.ToolDefinition;
 import com.cup.opsagent.tool.core.ToolExecutionResult;
+import com.cup.opsagent.tool.core.ToolExecutionFailureCode;
 import org.springframework.stereotype.Component;
 
 import java.util.Map;
@@ -32,7 +33,9 @@ public class ServiceStatusTool extends AbstractBuiltinTool implements OpsTool {
             return ToolExecutionResult.skipped(NAME, "serviceName argument is required and must match service name pattern");
         }
         if (isWindows()) {
-            return ToolExecutionResult.skipped(NAME, "service status is only available on systemd-based Linux targets in Phase 1");
+            return ToolExecutionResult.skipped(NAME,
+                    "service status is only available on systemd-based Linux targets in Phase 1",
+                    ToolExecutionFailureCode.CAPABILITY_UNAVAILABLE);
         }
         ToolDefinition definition = definition();
         return commandRunner.run(NAME, CommandTemplateId.GET_SERVICE_STATUS, Map.of("serviceName", serviceName), options(definition));

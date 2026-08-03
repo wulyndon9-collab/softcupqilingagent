@@ -3,7 +3,9 @@ package com.cup.opsagent.api;
 import com.cup.opsagent.audit.AuditEventType;
 import com.cup.opsagent.audit.AuditLogService;
 import com.cup.opsagent.audit.AuditTrace;
-import com.cup.opsagent.planner.llm.provider.OpenAiCompatibleLlmPlannerClient;
+import com.cup.opsagent.planner.llm.provider.LangChain4jLlmPlannerClient;
+import com.cup.opsagent.planner.runtime.PlannerRuntimeMode;
+import com.cup.opsagent.planner.runtime.RuntimeTaskPlanner;
 import com.cup.opsagent.tool.builtin.ServiceStatusTool;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
@@ -29,7 +31,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @SpringBootTest(properties = {
-        "ops-agent.planner.mode=llm",
+        "ops-agent.planner.mode=rule",
+        "ops-agent.planner.runtime-switch-enabled=true",
+        "ops-agent.llm.provider=openai-compatible",
+        "ops-agent.llm.base-url=https://llm.example.test/v1",
+        "ops-agent.llm.api-key=test-only-secret",
+        "ops-agent.llm.model=ops-planner-test",
         "ops-agent.rag.enabled=true",
         "ops-agent.rag.retriever-mode=vector"
 })
@@ -45,11 +52,32 @@ class RagVectorPlannerEndToEndWebTest {
     @Autowired
     private AuditLogService auditLogService;
 
+    @Autowired
+    private RuntimeTaskPlanner runtimeTaskPlanner;
+
     @MockBean
-    private OpenAiCompatibleLlmPlannerClient llmPlannerClient;
+    private LangChain4jLlmPlannerClient llmPlannerClient;
 
     @Test
     void shouldUseIngestedVectorKnowledgeDuringLlmPlanning() throws Exception {
+        String preflightPlan = """
+                {
+                  "intentType":"SYSTEM_HEALTH_CHECK",
+                  "summary":"Planning-only provider preflight",
+                  "suggestedRiskLevel":"LOW",
+                  "steps":[
+                    {
+                      "stepId":"preflight-1",
+                      "actionName":"inspect-system-load",
+                      "toolName":"get_system_load",
+                      "arguments":{},
+                      "reason":"Validate provider planning response"
+                    }
+                  ]
+                }
+                """;
+        when(llmPlannerClient.createPlanJson(anyString())).thenReturn(preflightPlan);
+        when(llmPlannerClient.createPlanJson(anyString(), anyString())).thenReturn(preflightPlan);
         when(llmPlannerClient.createPlanJson(eq("nginx 502 upstream status"), argThat(context ->
                 context != null
                         && context.contains("Nginx 502 runbook")
@@ -70,6 +98,7 @@ class RagVectorPlannerEndToEndWebTest {
                   ]
                 }
                 """);
+        runtimeTaskPlanner.switchMode(PlannerRuntimeMode.REAL_LLM, "test-admin");
 
         mockMvc.perform(post("/api/rag/knowledge/ingest")
                         .contentType(MediaType.APPLICATION_JSON)

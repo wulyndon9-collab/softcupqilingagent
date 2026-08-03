@@ -8,6 +8,12 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.Map;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -65,6 +71,7 @@ class ApprovalServiceTest {
         assertThat(lease.approvalId()).isEqualTo(record.approvalId());
         assertThat(lease.actionHash()).isEqualTo(record.actionHash());
         assertThat(lease.consumed()).isFalse();
+        assertThat(lease.expiresAt()).isEqualTo(NOW.plusSeconds(10 * 60));
     }
 
     @Test
@@ -93,6 +100,107 @@ class ApprovalServiceTest {
         assertThatThrownBy(() -> service.consumeLease(lease.leaseId(), "restart_service", Map.of("serviceName", "nginx"), RiskLevel.MEDIUM))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("already been consumed");
+    }
+
+    @Test
+    void shouldAllowOnlyOneConcurrentLeaseConsumer() throws Exception {
+        ApprovalService service = serviceAt(NOW);
+        ApprovalRecord record = requestRestartApproval(service);
+        ExecutionLease lease = service.approve(record.approvalId(), "admin");
+        int contenders = 50;
+        AtomicInteger successes = new AtomicInteger();
+        CountDownLatch ready = new CountDownLatch(contenders);
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(contenders);
+        try {
+            for (int index = 0; index < contenders; index++) {
+                executor.submit(() -> {
+                    ready.countDown();
+                    try {
+                        start.await();
+                        service.consumeLease(lease.leaseId(), "restart_service", Map.of("serviceName", "nginx"), RiskLevel.MEDIUM);
+                        successes.incrementAndGet();
+                    } catch (IllegalStateException ignored) {
+                    } catch (InterruptedException exception) {
+                        Thread.currentThread().interrupt();
+                    }
+                });
+            }
+            assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+            executor.shutdown();
+            assertThat(executor.awaitTermination(10, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            executor.shutdownNow();
+        }
+
+        assertThat(successes).hasValue(1);
+        assertThat(service.findLease(lease.leaseId())).get().extracting(ExecutionLease::consumed).isEqualTo(true);
+    }
+
+    @Test
+    void shouldCanonicalizeEquivalentNumericRepresentationsAndNestedObjectOrder() {
+        String integerHash = ActionHasher.hash(
+                "restart_service",
+                Map.of("attempts", 1, "nested", Map.of("b", List.of(2.0, "麒麟"), "a", true)),
+                RiskLevel.MEDIUM
+        );
+        String decimalHash = ActionHasher.hash(
+                "restart_service",
+                Map.of("nested", Map.of("a", true, "b", List.of(2, "麒麟")), "attempts", 1.0),
+                RiskLevel.MEDIUM
+        );
+
+        assertThat(integerHash).isEqualTo(decimalHash);
+    }
+
+    @Test
+    void shouldKeepArrayOrderAndUnicodeSemanticsInActionHash() {
+        String original = ActionHasher.hash("tool", Map.of("values", List.of("é", "a")), RiskLevel.LOW);
+        String reordered = ActionHasher.hash("tool", Map.of("values", List.of("a", "é")), RiskLevel.LOW);
+        String differentUnicode = ActionHasher.hash("tool", Map.of("values", List.of("e\u0301", "a")), RiskLevel.LOW);
+
+        assertThat(original).isNotEqualTo(reordered);
+        assertThat(original).isNotEqualTo(differentUnicode);
+    }
+
+    @Test
+    void shouldRejectNonFiniteNumbersInsteadOfHashingRuntimeSpecificText() {
+        assertThatThrownBy(() -> ActionHasher.hash("tool", Map.of("value", Double.NaN), RiskLevel.LOW))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("finite");
+    }
+
+    @Test
+    void shouldAllowOnlyOneOfOneHundredConcurrentApprovers() throws Exception {
+        ApprovalService service = serviceAt(NOW);
+        ApprovalRecord record = requestRestartApproval(service);
+        int contenders = 100;
+        AtomicInteger successes = race(contenders, index -> service.approve(record.approvalId(), "approver-" + index));
+
+        assertThat(successes).hasValue(1);
+        assertThat(service.findApproval(record.approvalId())).get()
+                .extracting(ApprovalRecord::status)
+                .isEqualTo(ApprovalStatus.APPROVED);
+        assertThat(service.listApprovals()).hasSize(1);
+    }
+
+    @Test
+    void concurrentApproveAndRejectMustProduceOneLegalDecision() throws Exception {
+        ApprovalService service = serviceAt(NOW);
+        ApprovalRecord record = requestRestartApproval(service);
+        AtomicInteger successes = race(100, index -> {
+            if (index % 2 == 0) {
+                service.approve(record.approvalId(), "approver-" + index);
+            } else {
+                service.reject(record.approvalId(), "rejecter-" + index);
+            }
+        });
+
+        assertThat(successes).hasValue(1);
+        assertThat(service.findApproval(record.approvalId())).get()
+                .extracting(ApprovalRecord::status)
+                .isIn(ApprovalStatus.APPROVED, ApprovalStatus.REJECTED);
     }
 
     @Test
@@ -126,7 +234,7 @@ class ApprovalServiceTest {
         ApprovalService service = new ApprovalService(clock);
         ApprovalRecord record = requestRestartApproval(service);
         ExecutionLease lease = service.approve(record.approvalId(), "admin");
-        clock.setInstant(NOW.plusSeconds(6 * 60));
+        clock.setInstant(NOW.plusSeconds(11 * 60));
 
         assertThatThrownBy(() -> service.consumeLease(lease.leaseId(), "restart_service", Map.of("serviceName", "nginx"), RiskLevel.MEDIUM))
                 .isInstanceOf(IllegalStateException.class)
@@ -143,6 +251,41 @@ class ApprovalServiceTest {
                 RiskLevel.MEDIUM,
                 "requires approval"
         );
+    }
+
+    private AtomicInteger race(int contenders, ThrowingIntOperation operation) throws Exception {
+        AtomicInteger successes = new AtomicInteger();
+        CountDownLatch ready = new CountDownLatch(contenders);
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(contenders);
+        try {
+            for (int index = 0; index < contenders; index++) {
+                int contender = index;
+                executor.submit(() -> {
+                    ready.countDown();
+                    try {
+                        start.await();
+                        operation.run(contender);
+                        successes.incrementAndGet();
+                    } catch (IllegalStateException ignored) {
+                    } catch (InterruptedException exception) {
+                        Thread.currentThread().interrupt();
+                    }
+                });
+            }
+            assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+            executor.shutdown();
+            assertThat(executor.awaitTermination(10, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            executor.shutdownNow();
+        }
+        return successes;
+    }
+
+    @FunctionalInterface
+    private interface ThrowingIntOperation {
+        void run(int index);
     }
 
     private ApprovalService serviceAt(Instant instant) {

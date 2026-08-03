@@ -107,6 +107,30 @@ class ApprovedActionExecutorTest {
         assertThat(approvalService.findApproval(approval.approvalId()).orElseThrow().status()).isEqualTo(ApprovalStatus.APPROVED);
     }
 
+    @Test
+    void shouldRecordFailedExecutionAndVerificationAsFailedAuditEvents() {
+        AuditLogService auditLogService = new AuditLogService();
+        AuditTrace trace = auditLogService.startTrace("重启 postgresql");
+        ApprovalService approvalService = new ApprovalService(new InMemoryApprovalRepository());
+        ApprovalRecord approval = approvalService.requestApproval(
+                trace.getTraceId(), "step-1", "requester-1", RestartServiceTool.NAME,
+                Map.of("serviceName", "postgresql"), RiskLevel.MEDIUM, "requires approval");
+        ExecutionLease lease = approvalService.approve(approval.approvalId(), "approver-1");
+        ApprovedActionExecutor executor = executor(approvalService, auditLogService, new ToolExecutionResult(
+                RestartServiceTool.NAME, false, "", "systemd is unavailable", null, 1, Instant.now()));
+
+        ApprovedActionResult result = executor.execute(
+                lease.leaseId(), RestartServiceTool.NAME, Map.of("serviceName", "postgresql"));
+
+        assertThat(result.executionResult().success()).isFalse();
+        assertThat(auditLogService.findTrace(trace.getTraceId()).orElseThrow().getStatus())
+                .isEqualTo("EXECUTION_FAILED");
+        assertThat(auditLogService.findTrace(trace.getTraceId()).orElseThrow().getEvents())
+                .filteredOn(event -> event.eventType() == AuditEventType.TOOL_EXECUTED
+                        || event.eventType() == AuditEventType.VERIFICATION_FAILED)
+                .allMatch(event -> !event.success());
+    }
+
     private ApprovedActionExecutor executor(ApprovalService approvalService, AuditLogService auditLogService, ToolExecutionResult executionResult) {
         ToolRegistry toolRegistry = new ToolRegistry(List.of(
                 readOnlyTool(SystemLoadTool.NAME),

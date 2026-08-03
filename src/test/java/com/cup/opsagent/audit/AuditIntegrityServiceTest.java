@@ -47,7 +47,10 @@ class AuditIntegrityServiceTest {
                 Map.of("userInput", "tampered"),
                 event.errorMessage(),
                 event.previousHash(),
-                event.eventHash()
+                event.eventHash(),
+                event.sequence(),
+                event.schemaVersion(),
+                event.keyId()
         );
         repository.save(new AuditTrace(
                 original.getTraceId(),

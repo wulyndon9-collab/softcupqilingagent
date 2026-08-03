@@ -3,13 +3,24 @@ package com.cup.opsagent.planner.llm.provider;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
 
-import java.net.URI;
-import java.net.URISyntaxException;
 import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 @Component
 @ConfigurationProperties(prefix = "ops-agent.llm")
 public class LlmProviderProperties {
+
+    /**
+     * Strictly accepts an absolute HTTP(S) provider root without credentials or
+     * a query string.  Do not delegate this check to URI#getHost(): a number of
+     * OpenAI-compatible vendor roots are standards-valid but have been observed
+     * to be rejected by host extraction on constrained runtime distributions.
+     */
+    private static final Pattern PROVIDER_BASE_URL = Pattern.compile(
+            "^(?<scheme>https?)://(?<host>localhost|\\[[0-9A-Fa-f:]+]|(?:[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?))(?:\\:(?<port>[0-9]{1,5}))?(?<path>/[^?#\\s]*)?$",
+            Pattern.CASE_INSENSITIVE
+    );
 
     private String provider = "fake";
     private String baseUrl = "";
@@ -35,6 +46,7 @@ public class LlmProviderProperties {
             throw misconfigured("temperature must be between 0 and 2");
         }
         validateThinkingMode();
+        LlmProviderProfiles.resolve(provider).validate(this);
     }
 
     public String normalizedThinkingMode() {
@@ -49,15 +61,14 @@ public class LlmProviderProperties {
     }
 
     public String safeBaseUrlHost() {
-        if (baseUrl == null || baseUrl.isBlank()) {
+        Matcher matcher = providerBaseUrlMatcher();
+        if (matcher == null) {
             return "";
         }
-        try {
-            URI uri = new URI(baseUrl.trim());
-            return uri.getHost() == null ? "" : uri.getHost();
-        } catch (URISyntaxException exception) {
-            return "";
-        }
+        String host = matcher.group("host");
+        return host.startsWith("[") && host.endsWith("]")
+                ? host.substring(1, host.length() - 1)
+                : host;
     }
 
     private void requireText(String value, String fieldName) {
@@ -67,20 +78,31 @@ public class LlmProviderProperties {
     }
 
     private void validateBaseUrl() {
-        URI uri;
-        try {
-            uri = new URI(baseUrl.trim());
-        } catch (URISyntaxException exception) {
+        String value = baseUrl.trim();
+        if (value.contains("?") || value.matches("^[A-Za-z][A-Za-z0-9+.-]*://[^/]*@.*")) {
+            throw misconfigured("LLM provider baseUrl must not contain userinfo or query");
+        }
+        Matcher matcher = providerBaseUrlMatcher();
+        if (matcher == null) {
             throw misconfigured("invalid LLM provider baseUrl");
         }
-        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
-        String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
+        String scheme = matcher.group("scheme").toLowerCase(Locale.ROOT);
+        String host = safeBaseUrlHost().toLowerCase(Locale.ROOT);
+        String port = matcher.group("port");
+        if (port != null && Integer.parseInt(port) > 65535) {
+            throw misconfigured("invalid LLM provider baseUrl");
+        }
         if (!scheme.equals("https") && !(scheme.equals("http") && isLocalhost(host))) {
             throw misconfigured("LLM provider baseUrl must use https, except localhost test endpoints");
         }
-        if (uri.getRawQuery() != null || uri.getRawUserInfo() != null) {
-            throw misconfigured("LLM provider baseUrl must not contain userinfo or query");
+    }
+
+    private Matcher providerBaseUrlMatcher() {
+        if (baseUrl == null || baseUrl.isBlank()) {
+            return null;
         }
+        Matcher matcher = PROVIDER_BASE_URL.matcher(baseUrl.trim());
+        return matcher.matches() ? matcher : null;
     }
 
     private boolean isLocalhost(String host) {

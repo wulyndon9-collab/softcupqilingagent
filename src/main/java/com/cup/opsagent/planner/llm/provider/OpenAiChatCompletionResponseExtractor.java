@@ -16,6 +16,9 @@ public class OpenAiChatCompletionResponseExtractor {
         OpenAiChoice choice = response.choices().getFirst();
         OpenAiChatMessage message = choice == null ? null : choice.message();
         String content = message == null ? null : message.content();
+        if ((content == null || content.isBlank()) && choice != null) {
+            content = choice.text();
+        }
         if (content == null || content.isBlank()) {
             throw new LlmProviderException(LlmProviderErrorCode.LLM_PROVIDER_EMPTY_RESPONSE, "LLM provider returned empty message content");
         }

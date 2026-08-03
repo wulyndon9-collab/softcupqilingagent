@@ -57,18 +57,28 @@ public class AuditTrace {
     }
 
     public void addEvent(AuditEvent event) {
+        addEvent(event, LocalAuditKeyProvider.development());
+    }
+
+    public void addEvent(AuditEvent event, AuditKeyProvider keyProvider) {
         if (event == null) {
             throw new IllegalArgumentException("event must not be null");
         }
         String previousHash = events.isEmpty() ? AuditHasher.GENESIS_HASH : events.getLast().eventHash();
-        String eventHash = AuditHasher.hashEvent(event, previousHash);
-        events.add(event.withHashes(previousHash, eventHash));
+        long sequence = events.isEmpty() ? 1 : events.getLast().sequence() + 1;
+        AuditSigningKey key = keyProvider.currentKey();
+        AuditEvent enveloped = event.withEnvelope(sequence, 2, key.keyId(), previousHash, "");
+        String eventHash = AuditHasher.hashEvent(enveloped, previousHash, key);
+        events.add(enveloped.withHashes(previousHash, eventHash));
     }
 
     public boolean hasValidHashChain() {
         String previousHash = AuditHasher.GENESIS_HASH;
         for (AuditEvent event : events) {
             if (!previousHash.equals(event.previousHash())) {
+                return false;
+            }
+            if (event.sequence() <= 0) {
                 return false;
             }
             if (!AuditHasher.hashEvent(event, previousHash).equals(event.eventHash())) {

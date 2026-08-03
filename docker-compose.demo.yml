@@ -3,6 +3,11 @@ services:
     build: .
     environment:
       SERVER_PORT: 8088
+      SPRING_PROFILES_ACTIVE: demo
+      SAFEOPS_PLANNER_MODE: rule
+      SAFEOPS_LLM_PROVIDER: ${SAFEOPS_LLM_PROVIDER:-fake}
+      SAFEOPS_LLM_BASE_URL: ${SAFEOPS_LLM_BASE_URL:-https://api.openai.com/v1}
+      SAFEOPS_LLM_MODEL: ${SAFEOPS_LLM_MODEL:-}
       SAFEOPS_LLM_API_KEY: ${SAFEOPS_LLM_API_KEY:-}
       SAFEOPS_RAG_EMBEDDING_API_KEY: ${SAFEOPS_RAG_EMBEDDING_API_KEY:-}
     ports: ["8088:8088"]
@@ -12,7 +17,10 @@ services:
       timeout: 5s
       retries: 12
   web:
-    build: ./web
+    build:
+      context: ./web
+      args:
+        SAFEOPS_WEB_BUILD_COMMAND: build:demo
     ports: ["8080:8080"]
     depends_on:
       backend:

@@ -19,7 +19,13 @@ class ActorResolverTest {
         assertThat(actor.permissions()).containsExactlyInAnyOrder(
                 Permission.APPROVE_MEDIUM_RISK_ACTION,
                 Permission.REJECT_MEDIUM_RISK_ACTION,
-                Permission.EXECUTE_APPROVED_ACTION
+                Permission.EXECUTE_APPROVED_ACTION,
+                Permission.VIEW_EXECUTION,
+                Permission.CANCEL_EXECUTION,
+                Permission.CALL_MCP_TOOLS,
+                Permission.READ_MCP_RESOURCES,
+                Permission.VIEW_APPROVAL,
+                Permission.VIEW_EXECUTION_OUTPUT
         );
     }
 
@@ -41,16 +47,31 @@ class ActorResolverTest {
         );
 
         assertThat(actor.roles()).containsExactly(Role.OPERATOR);
-        assertThat(actor.permissions()).containsExactly(Permission.APPROVE_MEDIUM_RISK_ACTION);
+        assertThat(actor.permissions()).containsExactlyInAnyOrder(
+                Permission.APPROVE_MEDIUM_RISK_ACTION,
+                Permission.READ_OS_CONTEXT,
+                Permission.CALL_MCP_TOOLS,
+                Permission.READ_MCP_RESOURCES);
     }
 
     @Test
-    void shouldDefaultToHumanOperatorWhenOptionalHeadersAreBlank() {
+    void shouldDefaultToConfiguredLocalAdminWhenOptionalHeadersAreBlank() {
         Actor actor = actorResolver.resolveFromHeaders("operator-1", " ", " ", " ");
 
         assertThat(actor.actorType()).isEqualTo(ActorType.HUMAN);
+        assertThat(actor.roles()).containsExactly(Role.ADMIN);
+        assertThat(actor.permissions()).contains(Permission.MANAGE_AGENT_CONFIGURATION);
+    }
+
+    @Test
+    void shouldAllowLocalDefaultRoleToBeReducedByConfiguration() {
+        SafeOpsAuthProperties properties = new SafeOpsAuthProperties();
+        properties.setLocalDefaultRole(Role.OPERATOR);
+
+        Actor actor = new ActorResolver(properties).resolveFromHeaders("operator-1", " ", " ", " ");
+
         assertThat(actor.roles()).containsExactly(Role.OPERATOR);
-        assertThat(actor.permissions()).isEmpty();
+        assertThat(actor.permissions()).doesNotContain(Permission.MANAGE_AGENT_CONFIGURATION);
     }
 
     @Test

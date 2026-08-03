@@ -1,0 +1,13 @@
+FROM eclipse-temurin:21-jre
+
+WORKDIR /app
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && addgroup --system safeops \
+    && adduser --system --ingroup safeops safeops
+
+COPY --chown=safeops:safeops target/qilingos-safeops-agent-0.1.0-SNAPSHOT.jar /app/app.jar
+USER safeops
+EXPOSE 8088
+ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75", "-XX:+ExitOnOutOfMemoryError", "-Djava.io.tmpdir=/tmp", "-jar", "/app/app.jar"]

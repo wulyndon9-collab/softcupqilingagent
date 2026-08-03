@@ -1,0 +1,11 @@
+[Unit]
+Description=SafeOps judge demo restart target (unprivileged user unit)
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/sleep infinity
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=default.target

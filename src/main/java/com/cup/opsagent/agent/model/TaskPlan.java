@@ -8,8 +8,13 @@ public record TaskPlan(
         String intentType,
         String summary,
         RiskLevel riskLevel,
-        List<PlanStep> steps
+        List<PlanStep> steps,
+        boolean goalComplete
 ) {
+    public TaskPlan(String intentType, String summary, RiskLevel riskLevel, List<PlanStep> steps) {
+        this(intentType, summary, riskLevel, steps, true);
+    }
+
     public boolean isEmpty() {
         return steps == null || steps.isEmpty();
     }

@@ -2,11 +2,13 @@
 
 SafeOps Console is the React + TypeScript command center for QilingOS SafeOps Agent. It presents protected agent operations, approval gates, tamper-evident audit traces, and Milvus-backed RAG knowledge retrieval in one responsive interface.
 
+The console defaults to English and includes a complete Simplified Chinese presentation mode. Use the `中文` / `EN` control in the top status bar; the preference is stored locally.
+
 ## Stack
 
 - React, TypeScript, Vite
 - React Router, Recharts, Lucide icons
-- Central typed API adapter with automatic demo fallback
+- Central typed API adapter with explicit, page-scoped sample data and fail-closed Agent Chat
 
 ## Architecture
 
@@ -29,7 +31,7 @@ Each route is loaded with `React.lazy` and `Suspense`. Recharts is isolated into
 ```powershell
 cd web
 npm install
-npm run dev
+npm run dev:demo
 ```
 
 The default console address is `http://localhost:5173`. Vite proxies `/api` and `/actuator` to the Spring Boot service at `http://localhost:8088` during development.
@@ -48,6 +50,9 @@ VITE_SAFEOPS_CHAT_TIMEOUT_MS=120000
 The System Settings screen can also override this value locally. The console uses these live backend endpoints:
 
 - `GET /api/system/status`
+- `GET /api/system/metrics`
+- `GET /api/system/planner`
+- `PUT /api/system/planner`
 - `GET /api/approvals`
 - `GET /api/approvals/{approvalId}`
 - `POST /api/approvals/approve` and `/reject`
@@ -61,7 +66,7 @@ The System Settings screen can also override this value locally. The console use
 - `POST /api/rag/knowledge/ingest`
 - `GET /actuator/health`
 
-Approval Center, Dashboard, RAG Knowledge, and Settings are wired to live APIs first, then fall back to demo resources if the backend is unavailable.
+Dashboard, Approval Center, Audit, and RAG pages may render clearly marked sample data when a live backend is unavailable. Agent Chat and planner switching fail closed: they never fabricate a successful plan, mode change, tool execution, or verification.
 
 ## Approval execution and API errors
 
@@ -71,18 +76,28 @@ The default backend uses rule planning, deterministic embeddings, and in-memory 
 
 The API base defaults to an empty value, which uses same-origin `/api` and `/actuator` requests through the Vite or Nginx proxy. Set an absolute base URL only when the backend has an explicit CORS policy for the console origin.
 
-The current local console sends demo identity headers, including `APPROVER`, `OPERATOR`, and `EXECUTOR`, so the complete approval/lease/execute workflow can be demonstrated. This is not a production authentication boundary: production deployments must replace browser-supplied role headers with trusted identity and authorization issued or validated by an authentication gateway.
+The current local console sends demo identity headers, including `ADMIN`, `APPROVER`, `OPERATOR`, `EXECUTOR`, and `AUDITOR`, so planner switching and the complete approval/lease/execute workflow can be demonstrated. This is not a production authentication boundary: production deployments must replace browser-supplied role headers with trusted identity and authorization issued or validated by an authentication gateway.
 
-## Demo mode
+## Runtime and deployment modes
 
-If the backend is unavailable, each page gracefully renders representative SafeOps data and marks the state as **Demo Mode**. No mock action is sent to an external system.
+| Concept | Values | Meaning |
+| --- | --- | --- |
+| Backend connection | online / offline | Whether the API is reachable. |
+| Planner | `DEMO` / `REAL_LLM` | Which server-side component generates candidate plans. |
+| Deployment authentication | `demo` / `prod` | Whether browser demo headers or verified JWT/OIDC define identity. |
+
+`DEMO` planning is deterministic and offline-capable. `REAL_LLM` calls a real OpenAI-compatible provider, but all safety and execution controls remain server-side. The Settings page shows provider, model, immutable request generation, and whether an API key is configured without returning the key.
+
+`VITE_*` values are compile-time settings. Changing them after `dist` has been built does not reconfigure the static bundle.
 
 ## Verify
 
 ```powershell
 npm run typecheck
 npm run lint
-npm run build
+npm test -- --run
+npm run build:demo  # competition/demo build
+npm run build       # production/OIDC-oriented build
 npm run preview
 ```
 

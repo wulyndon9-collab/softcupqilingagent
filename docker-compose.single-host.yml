@@ -1,0 +1,85 @@
+name: safeops-single-host
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: safeops
+      POSTGRES_USER: safeops
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set a strong database password}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - safeops_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U safeops -d safeops"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 15s
+    networks: [internal]
+
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile.single-host
+    image: qilingos-safeops-agent:single-host
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    cap_drop: ["ALL"]
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      SPRING_PROFILES_ACTIVE: postgres,mcp-http
+      SERVER_PORT: 8088
+      SAFEOPS_POSTGRES_URL: jdbc:postgresql://postgres:5432/safeops
+      SAFEOPS_POSTGRES_USER: safeops
+      SAFEOPS_POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set a strong database password}
+      SAFEOPS_PLANNER_RUNTIME_SWITCH_ENABLED: "true"
+      SAFEOPS_LLM_PROVIDER: ${SAFEOPS_LLM_PROVIDER:-fake}
+      SAFEOPS_LLM_BASE_URL: ${SAFEOPS_LLM_BASE_URL:-}
+      SAFEOPS_LLM_API_KEY: ${SAFEOPS_LLM_API_KEY:-}
+      SAFEOPS_LLM_MODEL: ${SAFEOPS_LLM_MODEL:-}
+      SAFEOPS_AGENT_MAX_STEPS_PER_ROUND: ${SAFEOPS_AGENT_MAX_STEPS_PER_ROUND:-10}
+      SAFEOPS_AGENT_MAX_TOTAL_STEPS: ${SAFEOPS_AGENT_MAX_TOTAL_STEPS:-20}
+      SAFEOPS_MCP_ALLOWED_HOSTS: ${SAFEOPS_MCP_ALLOWED_HOSTS:-localhost:*,127.0.0.1:*}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://localhost:8088/actuator/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 8
+      start_period: 45s
+    networks: [internal]
+
+  web:
+    build:
+      context: ./web
+      dockerfile: Dockerfile.single-host
+    image: safeops-console:single-host
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+      - /var/cache/nginx:rw,noexec,nosuid,size=16m
+      - /var/run:rw,noexec,nosuid,size=4m
+    cap_drop: ["ALL"]
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "${SAFEOPS_WEB_BIND:-0.0.0.0}:${SAFEOPS_WEB_PORT:-8080}:8080"
+    networks: [internal]
+
+networks:
+  internal:
+    driver: bridge
+
+volumes:
+  safeops_postgres_data:

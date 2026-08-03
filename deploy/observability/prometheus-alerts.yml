@@ -1,0 +1,91 @@
+groups:
+  - name: safeops-core
+    rules:
+      - alert: SafeOpsAuditIntegrityFailure
+        expr: increase(safeops_audit_integrity_checks_total{outcome="invalid"}[5m]) > 0
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "SafeOps detected an invalid audit chain"
+          runbook: "docs/operations.md#audit-integrity-failure"
+
+      - alert: SafeOpsAuditAnchorPublicationFailure
+        expr: increase(safeops_audit_anchor_publications_total{outcome="failure"}[5m]) >= 3
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "SafeOps cannot publish audit chain heads"
+          runbook: "docs/operations.md#audit-anchor-publication-failure"
+
+      - alert: SafeOpsAuditAnchorBacklog
+        expr: safeops_audit_anchor_pending > 100
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "SafeOps audit anchor outbox is backlogged"
+          runbook: "docs/operations.md#audit-anchor-publication-failure"
+
+      - alert: SafeOpsExecutionRecoveryRequired
+        expr: safeops_execution_records{status="RECOVERY_REQUIRED"} > 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "One or more executions require human recovery"
+          runbook: "docs/operations.md#execution-recovery-required"
+
+      - alert: SafeOpsExecutionQueueBacklog
+        expr: safeops_execution_records{status="PENDING"} > 100
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "SafeOps execution queue is persistently backlogged"
+          runbook: "docs/operations.md#execution-queue-backlog"
+
+      - alert: SafeOpsWorkerCycleFailures
+        expr: increase(safeops_execution_worker_cycles_total{outcome="failure"}[5m]) >= 3
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "SafeOps worker has failed at least three cycles"
+          runbook: "docs/operations.md#worker-cycle-failures"
+
+      - alert: SafeOpsApiHighErrorRate
+        expr: |
+          (
+            sum(rate(http_server_requests_seconds_count{status=~"5.."}[5m]))
+            /
+            clamp_min(sum(rate(http_server_requests_seconds_count[5m])), 0.001)
+          ) > 0.05
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "SafeOps HTTP 5xx ratio exceeds 5%"
+          runbook: "docs/operations.md#api-error-rate"
+
+      - alert: SafeOpsAuthenticationFailureSpike
+        expr: increase(safeops_authentication_events_total{outcome="unauthenticated"}[5m]) > 100
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "SafeOps unauthenticated requests are spiking"
+          runbook: "docs/operations.md#authentication-failure-spike"
+
+      - alert: SafeOpsDatabasePoolSaturation
+        expr: |
+          hikaricp_connections_active
+          /
+          clamp_min(hikaricp_connections_max, 1) > 0.90
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "SafeOps database pool is above 90% utilization"
+          runbook: "docs/operations.md#database-pool-saturation"

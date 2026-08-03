@@ -2,6 +2,10 @@ package com.cup.opsagent.api;
 
 import com.cup.opsagent.rag.RagProviderErrorCode;
 import com.cup.opsagent.rag.RagProviderException;
+import com.cup.opsagent.auth.InvalidActorClaimsException;
+import com.cup.opsagent.planner.llm.provider.LlmProviderErrorCode;
+import com.cup.opsagent.planner.llm.provider.LlmProviderException;
+import com.cup.opsagent.ratelimit.RateLimitExceededException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolationException;
 import org.springframework.http.HttpStatus;
@@ -15,9 +19,15 @@ import org.springframework.web.method.annotation.HandlerMethodValidationExceptio
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.NoSuchElementException;
+import com.cup.opsagent.planner.llm.provider.LlmSafeLogSanitizer;
 
 @RestControllerAdvice
 public class GlobalApiExceptionHandler {
+
+    @ExceptionHandler(InvalidActorClaimsException.class)
+    public ResponseEntity<ApiErrorResponse> handleInvalidActorClaims(InvalidActorClaimsException exception, HttpServletRequest request) {
+        return error(HttpStatus.UNAUTHORIZED, "INVALID_IDENTITY", "authenticated token contains invalid identity claims", request);
+    }
 
     @ExceptionHandler(SecurityException.class)
     public ResponseEntity<ApiErrorResponse> handleSecurityException(SecurityException exception, HttpServletRequest request) {
@@ -49,7 +59,7 @@ public class GlobalApiExceptionHandler {
                 "VALIDATION_FAILED",
                 "request validation failed",
                 HttpStatus.BAD_REQUEST.value(),
-                request.getRequestURI(),
+                request,
                 details
         );
         return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(response);
@@ -59,6 +69,28 @@ public class GlobalApiExceptionHandler {
     public ResponseEntity<ApiErrorResponse> handleRagProviderException(RagProviderException exception, HttpServletRequest request) {
         HttpStatus status = ragProviderStatus(exception.code());
         return error(status, exception.code().name(), exception.getMessage(), request);
+    }
+
+    @ExceptionHandler(LlmProviderException.class)
+    public ResponseEntity<ApiErrorResponse> handleLlmProviderException(
+            LlmProviderException exception,
+            HttpServletRequest request
+    ) {
+        HttpStatus status = llmProviderStatus(exception.code());
+        String code = exception.code() == null ? "LLM_PROVIDER_ERROR" : exception.code().name();
+        return error(status, code, exception.getMessage(), request);
+    }
+
+    @ExceptionHandler(RateLimitExceededException.class)
+    public ResponseEntity<ApiErrorResponse> handleRateLimit(
+            RateLimitExceededException exception,
+            HttpServletRequest request
+    ) {
+        return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                .header("Retry-After", Long.toString(exception.retryAfterSeconds()))
+                .body(ApiErrorResponse.of(
+                        "RATE_LIMITED", "request rate limit exceeded",
+                        HttpStatus.TOO_MANY_REQUESTS.value(), request));
     }
 
     @ExceptionHandler(Exception.class)
@@ -80,8 +112,24 @@ public class GlobalApiExceptionHandler {
         };
     }
 
+    private HttpStatus llmProviderStatus(LlmProviderErrorCode code) {
+        if (code == null) {
+            return HttpStatus.BAD_GATEWAY;
+        }
+        return switch (code) {
+            case LLM_PROVIDER_DISABLED, LLM_PROVIDER_MISCONFIGURED -> HttpStatus.BAD_REQUEST;
+            case LLM_PROVIDER_TIMEOUT -> HttpStatus.GATEWAY_TIMEOUT;
+            case LLM_PROVIDER_RATE_LIMITED -> HttpStatus.TOO_MANY_REQUESTS;
+            case LLM_PROVIDER_UNAUTHORIZED, LLM_PROVIDER_BAD_REQUEST, LLM_PROVIDER_SERVER_ERROR,
+                    LLM_PROVIDER_BAD_RESPONSE, LLM_PROVIDER_EMPTY_RESPONSE,
+                    LLM_PROVIDER_UNSUPPORTED_RESPONSE_FORMAT, LLM_PROVIDER_RESPONSE_TOO_LARGE ->
+                    HttpStatus.BAD_GATEWAY;
+        };
+    }
+
     private ResponseEntity<ApiErrorResponse> error(HttpStatus status, String code, String message, HttpServletRequest request) {
-        return ResponseEntity.status(status).body(ApiErrorResponse.of(code, safeMessage(message, status.getReasonPhrase()), status.value(), request.getRequestURI()));
+        return ResponseEntity.status(status).body(ApiErrorResponse.of(
+                code, safeMessage(message, status.getReasonPhrase()), status.value(), request));
     }
 
     private String safeMessage(Throwable throwable, String fallback) {
@@ -89,6 +137,7 @@ public class GlobalApiExceptionHandler {
     }
 
     private String safeMessage(String message, String fallback) {
-        return message == null || message.isBlank() ? fallback : message;
+        String sanitized = LlmSafeLogSanitizer.sanitizeForException(message);
+        return sanitized.isBlank() ? fallback : sanitized;
     }
 }

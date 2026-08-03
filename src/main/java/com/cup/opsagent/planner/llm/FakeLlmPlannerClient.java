@@ -20,7 +20,9 @@ import java.util.regex.Pattern;
 @Component
 public class FakeLlmPlannerClient implements LlmPlannerClient {
 
-    private static final Pattern SERVICE_PATTERN = Pattern.compile("(?i)(nginx|sshd|ssh|mysql|postgresql|redis|docker|firewalld)");
+    private static final Pattern SERVICE_PATTERN = Pattern.compile(
+            "(?i)(safeops-judge-demo|nginx|sshd|ssh|mysql|postgresql|redis|docker|firewalld)"
+    );
     private static final Pattern PORT_PATTERN = Pattern.compile("(?<!\\d)(\\d{1,5})(?!\\d)");
 
     private final ObjectMapper objectMapper;

@@ -4,6 +4,9 @@ import com.cup.opsagent.planner.llm.LlmPlannerClient;
 import com.cup.opsagent.planner.llm.provider.dto.OpenAiChatCompletionRequest;
 import com.cup.opsagent.planner.llm.provider.dto.OpenAiChatCompletionResponse;
 import com.cup.opsagent.planner.llm.provider.dto.OpenAiResponseFormat;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
@@ -19,6 +22,17 @@ import java.util.Map;
 public class OpenAiCompatibleLlmPlannerClient implements LlmPlannerClient {
 
     private static final String CHAT_COMPLETIONS_PATH = "/chat/completions";
+    /**
+     * Provider responses are parsed after transport as raw JSON.  Some
+     * OpenAI-compatible endpoints return a valid chat-completion document with
+     * a non-standard Content-Type or additive vendor fields (for example GLM
+     * reasoning_content).  Binding the HTTP response directly to a DTO makes
+     * a successful provider response look like a transport failure in those
+     * cases.  This mapper only accepts the response envelope we consume and
+     * intentionally ignores additive fields.
+     */
+    private static final ObjectMapper RESPONSE_MAPPER = new ObjectMapper()
+            .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
 
     private final LlmProviderProperties properties;
     private final LlmPromptFactory promptFactory;
@@ -87,17 +101,31 @@ public class OpenAiCompatibleLlmPlannerClient implements LlmPlannerClient {
 
     private OpenAiChatCompletionResponse execute(OpenAiChatCompletionRequest request) {
         try {
-            return restClient.post()
+            String responseBody = restClient.post()
                     .uri(CHAT_COMPLETIONS_PATH)
                     .body(request)
                     .retrieve()
-                    .body(OpenAiChatCompletionResponse.class);
+                    .body(String.class);
+            return parseResponse(responseBody);
         } catch (RestClientResponseException exception) {
             throw mapHttpException(exception);
         } catch (ResourceAccessException exception) {
             throw new LlmProviderException(LlmProviderErrorCode.LLM_PROVIDER_TIMEOUT, "LLM provider request failed or timed out", exception);
         } catch (RestClientException exception) {
             throw new LlmProviderException(LlmProviderErrorCode.LLM_PROVIDER_SERVER_ERROR, "LLM provider request failed", exception);
+        }
+    }
+
+    private OpenAiChatCompletionResponse parseResponse(String responseBody) {
+        if (responseBody == null || responseBody.isBlank()) {
+            throw new LlmProviderException(LlmProviderErrorCode.LLM_PROVIDER_EMPTY_RESPONSE,
+                    "LLM provider returned empty response body");
+        }
+        try {
+            return RESPONSE_MAPPER.readValue(responseBody, OpenAiChatCompletionResponse.class);
+        } catch (JsonProcessingException exception) {
+            throw new LlmProviderException(LlmProviderErrorCode.LLM_PROVIDER_BAD_RESPONSE,
+                    "LLM provider returned an unreadable JSON response", exception);
         }
     }
 
